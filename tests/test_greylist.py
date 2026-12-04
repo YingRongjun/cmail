@@ -129,10 +129,11 @@ try:
     lines = open(GLTBL).read().splitlines()
     old = now2 - 59 * 86400
     seeded = 0
-    for ln in lines:
+    for i, ln in enumerate(lines):
         parts = ln.split()
         if len(parts) == 6 and parts[5] == "1":
             parts[4] = str(old)
+            lines[i] = " ".join(parts)   # M-2: write back the modified line
             seeded += 1
     open(GLTBL, "w").write("\n".join(lines) + "\n")
     code = smtp_450("alice", mailfrom="spam@evil.example")
@@ -157,7 +158,9 @@ try:
         if len(parts) == 6 and parts[5] == "1":
             parts[4] = str(dead)      # age every whitelist entry to 61d
             expired_one += 1
+        out.append(" ".join(parts))   # M-2: every line must survive
     open(GLTBL, "w").write("\n".join(out) + "\n")
+    check("aged table written back non-empty", len(out) > 0)
     code = smtp_450("alice", mailfrom="spam@evil.example")
     check("61-day-unused whitelist entry expired → 450 as new tuple",
           expired_one > 0 and code == 450,

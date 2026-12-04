@@ -123,8 +123,10 @@ static int gl_load(const char *path, GlEnt *ents, int *n, time_t now)
         ents[*n].passed = passed;
         (*n)++;
     }
+    int read_err = ferror(f);            /* M-1: a half-read table (disk
+                                            error) must fail the load */
     fclose(f);
-    return 0;
+    return read_err ? -1 : 0;
 }
 
 /* replace the table atomically (tmp + rename); throwaway state, no fsync */
@@ -219,14 +221,25 @@ int greylist_check(const Config *cfg, const char *peer_ip,
     if (hit >= 0 && ents[hit].passed) {
         /* G-3: whitelist hit refreshes last, so the entry expires only
          * after 60 days of *disuse* (as documented), not 60 days after
-         * promotion */
-        ents[hit].last = now;
-        gl_save(p.tbl, ents, n);
+         * promotion. L-2: throttled to one write per day per entry — a
+         * busy MX must not rewrite the whole table on every hit. */
+        if (now - ents[hit].last >= 86400) {
+            ents[hit].last = now;
+            if (gl_save(p.tbl, ents, n) < 0)
+                log_msg(LOG_ERROR, "greylist: cannot refresh %s (mail "
+                                   "accepted anyway)", p.tbl);
+        }
     } else if (hit >= 0 && now - ents[hit].first >= GL_MIN_INTERVAL) {
-        /* retried after the minimum interval: promote to whitelist */
+        /* retried after the minimum interval: promote to whitelist.
+         * M-1: if the promotion cannot be persisted, accept the mail
+         * anyway — every subsequent retry would otherwise hit the same
+         * unwritable table and 450 until the I/O fault clears. */
         ents[hit].passed = 1;
         ents[hit].last = now;
-        gl_save(p.tbl, ents, n);
+        if (gl_save(p.tbl, ents, n) < 0)
+            log_msg(LOG_ERROR, "greylist: cannot save %s, accepting mail "
+                               "but the promotion is not persisted "
+                               "(will re-greylist)", p.tbl);
         accept = 1;
     } else if (hit >= 0) {
         /* too-early retry: keep the original first-attempt anchor (a client
@@ -261,8 +274,7 @@ int greylist_check(const Config *cfg, const char *peer_ip,
             ents[hit].first = now;
             ents[hit].last = now;
             ents[hit].passed = 0;
-            gl_save(p.tbl, ents, n);
-            recorded = 1;
+            recorded = (gl_save(p.tbl, ents, n) == 0);
         } else if (n < GL_MAX_ENTRIES &&
                    pending_same_ip < GL_MAX_PENDING_PER_IP) {
             hit = n++;
@@ -272,9 +284,12 @@ int greylist_check(const Config *cfg, const char *peer_ip,
             ents[hit].first = now;
             ents[hit].last = now;
             ents[hit].passed = 0;
-            gl_save(p.tbl, ents, n);
-            recorded = 1;
+            recorded = (gl_save(p.tbl, ents, n) == 0);
         }
+        if (!recorded)
+            log_msg(LOG_ERROR, "greylist: cannot record tuple from %s "
+                               "(table state unchanged), failing open",
+                    peer_ip);
         /* recorded → 450 (first attempt); cannot record → 250 (fail open,
          * G-1: the table must not become a permanent mail blocker) */
         accept = recorded ? 0 : 1;
@@ -360,8 +375,13 @@ void greylist_clear(const Config *cfg)
     GlPaths p;
     gl_paths(cfg, &p);
     int lfd = gl_lock(p.lock);
-    unlink(p.tbl);                       /* under lock: a concurrent save
-                                            cannot revive the table */
+    if (lfd < 0) {
+        /* L-1: without the lock a concurrent save could rename the table
+         * right back after our unlink — refuse instead */
+        log_msg(LOG_ERROR, "greylist: cannot lock %s, clear refused", p.lock);
+        return;
+    }
+    unlink(p.tbl);
     gl_unlock(lfd);
 }
 
