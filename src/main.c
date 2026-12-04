@@ -170,6 +170,20 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
+    /* review 9: refuse to run a network-facing mail daemon as root — any
+     * bug would become a full machine compromise, and root-created files
+     * poison the user-owned maildirs. The systemd user service plus the
+     * cap_net_bind_service file capability (scripts/grant_bind.sh) already
+     * cover privileged ports, so root buys nothing here. */
+    if (geteuid() == 0) {
+        fprintf(stderr,
+            "cmaild: refusing to run as root\n"
+            "  a network-facing mail daemon must not run with full root\n"
+            "  privileges. Use the systemd user service (systemd/cmail.service);\n"
+            "  binding ports below 1024 is covered by the cap_net_bind_service\n"
+            "  file capability (scripts/grant_bind.sh).\n");
+        return 1;
+    }
     Config cfg;
     config_defaults(&cfg);
     const char *conf = NULL;   /* NULL = default config file */

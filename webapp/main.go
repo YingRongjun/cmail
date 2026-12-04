@@ -1075,6 +1075,14 @@ func errStrOrEmpty(err error) string {
 /* ------------------------------------------------------------------ */
 
 func main() {
+	// review 9: the web admin can restart services and change passwords —
+	// running it as root turns any web-layer bug into a full machine
+	// compromise, and root-owned files would break the user service
+	if os.Geteuid() == 0 {
+		fmt.Fprintln(os.Stderr, "cmailweb: refusing to run as root — use the "+
+			"systemd user service (systemd/cmail-web.service)")
+		os.Exit(1)
+	}
 	root := flag.String("root", "", "cmail 安装目录(默认 $HOME/cmail)")
 	addr := flag.String("addr", "0.0.0.0:8090", "HTTP 监听地址")
 	unit := flag.String("unit", "cmail", "邮件守护进程的 systemd 单元名")

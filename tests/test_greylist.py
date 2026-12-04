@@ -20,6 +20,8 @@ CMAIL = os.path.join(HOME, "cmail")
 WDIR = "/tmp/cmail-gl"
 PIDFILE = os.path.join(WDIR, "pid")
 
+IS_ROOT = (os.geteuid() == 0)   # chmod-based injections are meaningless under root
+
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
@@ -132,10 +134,18 @@ try:
     code = smtp_450("alice", mailfrom="")
     check("null sender MAIL FROM is greylisted (450)", code == 450, str(code))
 
-    # 4c. I/O failure on the table → fail open (250)
+    # 4c. I/O failure on the table → fail open for a NEVER-SEEN tuple:
+    # readable table → 450 (unknown tuple gets recorded);
+    # unreadable table → 250 (cannot record → fail open, G-1/G-2).
+    # An already-whitelisted tuple would 250 either way — no signal.
+    # chmod-based injection is meaningless under root: skipped there.
     os.chmod(GLTBL, 0o000)
-    code = smtp_450("alice")
-    check("unreadable table fails open with 250", code == 250, str(code))
+    code = smtp_450("alice", mailfrom="unreadable-probe@fresh.example")
+    if IS_ROOT:
+        print("  SKIP  4c unreadable-table fail-open (root ignores chmod)")
+    else:
+        check("unreadable table: unknown tuple fails open (250)",
+              code == 250, str(code))
     os.chmod(GLTBL, 0o644)
 
     # 4d. whitelist keep-alive: a 59-day-old entry refreshes, not expires
@@ -249,10 +259,13 @@ try:
     os.chmod(os.path.join(WDIR, "data/greylist.lock"), 0o000)
     r = sh("%s -c config.json greylist clear" % os.path.join(CMAIL, "cmailctl"))
     os.chmod(os.path.join(WDIR, "data/greylist.lock"), 0o600)
-    check("G-5/G-6: clear with unavailable lock reports failure",
-          r.returncode == 1 and "NOT cleared" in (r.stderr + r.stdout),
-          "rc=%d out=%s" % (r.returncode, (r.stderr + r.stdout)[-80:]))
-    check("G-5: table survived the refused clear", os.path.exists(GLTBL))
+    if IS_ROOT:
+        print("  SKIP  8b clear-refusal (root ignores chmod)")
+    else:
+        check("G-5/G-6: clear with unavailable lock reports failure",
+              r.returncode == 1 and "NOT cleared" in (r.stderr + r.stdout),
+              "rc=%d out=%s" % (r.returncode, (r.stderr + r.stdout)[-80:]))
+        check("G-5: table survived the refused clear", os.path.exists(GLTBL))
 
     # 9. config greylist=0 bypasses
     try:

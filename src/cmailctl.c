@@ -197,6 +197,13 @@ static int cmd_selftest(void)
 
 int main(int argc, char **argv)
 {
+    /* review 9: running the admin tool as root is occasionally legitimate
+     * (rescue/permission fixes), so only warn — files it creates will be
+     * root-owned and may break the user service afterwards */
+    if (geteuid() == 0)
+        fprintf(stderr, "warning: running as root — files created by this "
+                        "command will be root-owned and may become "
+                        "unreadable for the cmail user service\n");
     Config cfg;
     config_defaults(&cfg);
     const char *conf = NULL;   /* NULL = default config file */
