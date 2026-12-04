@@ -202,6 +202,8 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
     int nrcpt = 0;
     int next = 0;                        /* external recipients */
     int authed = 0;
+    int had_mail = 0;                    /* MAIL seen; an empty reverse-path
+                                            (<>) is still a MAIL command */
     memset(rcpts, 0, sizeof rcpts);
 
     write_fmt(fd, "220 %s ESMTP cmail ready\r\n", cfg->hostname);
@@ -245,13 +247,14 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             smtp_extract_addr(line + 10, mailfrom, sizeof mailfrom);
             nrcpt = 0;
             next = 0;
+            had_mail = 1;   /* <> (bounce/null reverse-path) counts as MAIL */
             log_msg(LOG_DEBUG, "smtp: MAIL FROM:<%s>", mailfrom);
             write_str(fd, "250 2.1.0 OK\r\n");
         } else if (strncasecmp(line, "RCPT", 4) == 0 &&
                    strncasecmp(line + 4, " TO:", 4) == 0) {
             char addr[512];
             smtp_extract_addr(line + 8, addr, sizeof addr);
-            if (!mailfrom[0]) {
+            if (!had_mail) {
                 write_str(fd, "503 5.5.1 Error: need MAIL command\r\n");
                 continue;
             }
@@ -319,7 +322,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             }
         } else if (strncasecmp(line, "DATA", 4) == 0 &&
                    (line[4] == '\r' || line[4] == '\n' || line[4] == 0)) {
-            if (!mailfrom[0] || (nrcpt == 0 && next == 0)) {
+            if (!had_mail || (nrcpt == 0 && next == 0)) {
                 write_str(fd, "503 5.5.1 Error: need MAIL and RCPT first\r\n");
                 continue;
             }
@@ -333,6 +336,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             if (!ln) {
                 write_str(fd, "451 4.3.0 Out of memory\r\n");
                 smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
+            had_mail = 0;
                 continue;
             }
             for (;;) {
@@ -363,6 +367,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             if (failed == 1) {
                 write_str(fd, "552 5.3.4 Message size exceeds fixed maximum\r\n");
                 smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
+            had_mail = 0;
                 next = 0;
                 buf_free(&msg);
                 continue;
@@ -433,6 +438,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             else
                 write_str(fd, "451 4.3.0 Temporary local delivery failure\r\n");
             smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
+            had_mail = 0;
             next = 0;
         } else if (strncasecmp(line, "STARTTLS", 8) == 0 &&
                    (line[8] == '\r' || line[8] == '\n' || line[8] == 0)) {
@@ -446,12 +452,14 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                     return; /* handshake broken: close */
                 rbuf_discard_buffered(&rb); /* discard pipelined plaintext */
                 smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
+            had_mail = 0;
                 helo[0] = 0; /* RFC 3207: forget client knowledge */
                 log_msg(LOG_INFO, "smtp: STARTTLS established from %s", peer);
             }
         } else if (strncasecmp(line, "RSET", 4) == 0 &&
                    (line[4] == '\r' || line[4] == '\n' || line[4] == 0)) {
             smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
+            had_mail = 0;
             write_str(fd, "250 2.0.0 OK\r\n");
         } else if (strncasecmp(line, "NOOP", 4) == 0) {
             write_str(fd, "250 2.0.0 OK\r\n");

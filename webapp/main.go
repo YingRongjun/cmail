@@ -88,7 +88,8 @@ type Config struct {
 	// Kept here so web saves round-trip the fields instead of dropping them.
 	DkimSelector string `json:"dkim_selector"`
 	DkimKey      string `json:"dkim_key"`
-	// greylisting for inbound MX traffic (strict tuple mode); 0 disables
+	// greylisting for inbound MX traffic (strict tuple mode); opt-in —
+	// enable explicitly in production config
 	Greylist int `json:"greylist"`
 }
 
@@ -120,7 +121,7 @@ func defaultConfig() Config {
 		MaxConnsTotal:  64,
 		DkimSelector:   "mail",
 		DkimKey:        "./certs/dkim.key",
-		Greylist:       1,
+		Greylist:       0, // opt-in (G-4)
 	}
 }
 

@@ -335,7 +335,9 @@ int  dkim_keygen(const char *keypath, const char *domain, const char *selector,
 /* returns 1 = accept, 0 = greylist (caller replies 450); mutates the table */
 int  greylist_check(const Config *cfg, const char *peer_ip,
                     const char *sender, const char *rcpt);
-void greylist_allow(const Config *cfg, const char *ip,
+/* returns 0 ok, -1 on lock/I-O error or when the full whitelist table
+ * refuses the override (cmailctl must report the failure) */
+int  greylist_allow(const Config *cfg, const char *ip,
                     const char *sender, const char *rcpt);
 void greylist_clear(const Config *cfg);
 void greylist_list(const Config *cfg, char **out); /* malloc'd listing */

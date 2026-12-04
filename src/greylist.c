@@ -19,7 +19,12 @@
  *   - whitelisted tuples expire after GL_PASS_TTL without use;
  *     unretried pending tuples expire after GL_PENDING_TTL;
  *   - expired entries are dropped during the next lookup (no timer);
- *   - any I/O problem fails OPEN (mail is evaluated normally).
+ *   - an empty MAIL FROM (<>, bounces) is greylisted like any sender;
+ *   - fail-open everywhere (G-1/G-2 review): a full table, an unrecordable
+ *     tuple (per-/24 pending cap) or a table I/O error all ACCEPT the mail
+ *     — greylisting must never become a permanent mail blocker, and an
+ *     unauthenticated client must not be able to fill the table to force
+ *     it (per-/24 pending cap + oldest-pending eviction keep room).
  */
 #include "common.h"
 #include <sys/file.h>
@@ -28,6 +33,7 @@
 #define GL_PASS_TTL     (60L * 24 * 3600)   /* whitelist entry lifetime  */
 #define GL_PENDING_TTL  (7L * 24 * 3600)    /* unretried entry lifetime  */
 #define GL_MAX_ENTRIES  2048
+#define GL_MAX_PENDING_PER_IP 256   /* one /24 cannot fill the table alone */
 #define GL_IP_LEN       64
 
 typedef struct {
@@ -77,13 +83,17 @@ static void gl_unlock(int fd)
 }
 
 /* load and prune: whitelisted tuples unused past GL_PASS_TTL and pending
- * tuples older than GL_PENDING_TTL are dropped; corrupt lines dropped */
+ * tuples older than GL_PENDING_TTL are dropped; corrupt lines dropped.
+ * An empty envelope sender is stored as "-" (a literal sender can never be
+ * "-", MAIL FROM parses to a bare token). Returns 0 when the table is
+ * usable (missing file = empty table on first run), -1 on I/O errors
+ * (permission/disk) so callers can fail open. */
 static int gl_load(const char *path, GlEnt *ents, int *n, time_t now)
 {
     *n = 0;
     FILE *f = fopen(path, "r");
     if (!f)
-        return 0;
+        return (errno == ENOENT) ? 0 : -1;
     char line[1400];
     while (fgets(line, sizeof line, f)) {
         char ip[GL_IP_LEN], from[512], rcpt[512];
@@ -92,6 +102,8 @@ static int gl_load(const char *path, GlEnt *ents, int *n, time_t now)
         if (sscanf(line, "%63s %511s %511s %lld %lld %d",
                    ip, from, rcpt, &first, &last, &passed) != 6)
             continue;
+        if (strcmp(from, "-") == 0)
+            from[0] = 0;                 /* stored sentinel for <> sender */
         if (first <= 0 || first > (long long)now + 60)
             continue;
         if (passed) {
@@ -127,7 +139,9 @@ static int gl_save(const char *path, const GlEnt *ents, int n)
     for (int i = 0; i < n && rc == 0; i++) {
         char line[1300];
         int len = snprintf(line, sizeof line, "%s %s %s %ld %ld %d\n",
-                           ents[i].ip, ents[i].from, ents[i].rcpt,
+                           ents[i].ip,
+                           ents[i].from[0] ? ents[i].from : "-",
+                           ents[i].rcpt,
                            ents[i].first, ents[i].last, ents[i].passed);
         if (len < 0 || fd_write_all(fd, line, (size_t)len) < 0)
             rc = -1;
@@ -155,13 +169,18 @@ static void gl_ip24(const char *ip, char *out, size_t cap)
 
 /* look up (ip/24, sender, recipient). returns 1 = accept (known/promoted),
  * 0 = greylist (unknown or retried too early). Mutates the table:
- * unknown tuples are recorded, promotions and keep-alives are written. */
+ * unknown tuples are recorded, promotions and keep-alives are written.
+ * Fail-open everywhere (G-1/G-2): when the table cannot be read, is full,
+ * or the tuple cannot be recorded, the mail is ACCEPTED — greylisting
+ * must never turn a temporary condition into permanent mail refusal,
+ * and an attacker must not be able to fill the table to force it. */
 int greylist_check(const Config *cfg, const char *peer_ip,
                    const char *sender, const char *rcpt)
 {
-    if (!cfg->greylist || !peer_ip || !*peer_ip ||
-        !sender || !*sender || !rcpt || !*rcpt)
-        return 1;                        /* disabled / bad args: fail open */
+    if (!cfg->greylist || !peer_ip || !*peer_ip || !rcpt || !*rcpt)
+        return 1;                        /* disabled / bad args: fail open.
+                                            NOTE: an empty MAIL FROM (<>)
+                                            IS greylisted like any sender */
 
     char ip24[GL_IP_LEN], from[512], rcp[512];
     gl_ip24(peer_ip, ip24, sizeof ip24);
@@ -179,7 +198,13 @@ int greylist_check(const Config *cfg, const char *peer_ip,
 
     static GlEnt ents[GL_MAX_ENTRIES];   /* single-threaded child process */
     int n = 0;
-    gl_load(p.tbl, ents, &n, now);       /* prunes expired entries */
+    if (gl_load(p.tbl, ents, &n, now) < 0) {
+        /* G-2: I/O error (disk full, permissions) — failing closed here
+         * would keep 450-ing every sender while the fault persists */
+        gl_unlock(lfd);
+        log_msg(LOG_ERROR, "greylist: cannot read %s, failing open", p.tbl);
+        return 1;
+    }
 
     int hit = -1;
     for (int i = 0; i < n; i++) {
@@ -190,10 +215,56 @@ int greylist_check(const Config *cfg, const char *peer_ip,
         }
     }
 
-    int accept;
-    if (hit < 0) {
-        /* unknown tuple: record first attempt, temporary-reject */
-        if (n < GL_MAX_ENTRIES) {
+    int accept = 1;
+    if (hit >= 0 && ents[hit].passed) {
+        /* G-3: whitelist hit refreshes last, so the entry expires only
+         * after 60 days of *disuse* (as documented), not 60 days after
+         * promotion */
+        ents[hit].last = now;
+        gl_save(p.tbl, ents, n);
+    } else if (hit >= 0 && now - ents[hit].first >= GL_MIN_INTERVAL) {
+        /* retried after the minimum interval: promote to whitelist */
+        ents[hit].passed = 1;
+        ents[hit].last = now;
+        gl_save(p.tbl, ents, n);
+        accept = 1;
+    } else if (hit >= 0) {
+        /* too-early retry: keep the original first-attempt anchor (a client
+         * cannot reset the timer by hammering), reject again */
+        accept = 0;
+    } else {
+        /* unknown tuple: record it — unless the table is full, or this
+         * source /24 already holds too many pending entries (an attacker
+         * must not be able to fill the table and turn greylisting into a
+         * permanent mail blocker). When we cannot record, fail open. */
+        int recorded = 0;
+        int pending_same_ip = 0;
+        int victim = -1;
+        for (int i = 0; i < n; i++) {
+            if (!ents[i].passed) {
+                /* count this /24's pending entries (per-/24 fill-rate cap)
+                 * and remember the globally OLDEST pending entry: when the
+                 * table is full it is evicted for the new tuple — whitelisted
+                 * entries are never evicted */
+                if (strcmp(ents[i].ip, ip24) == 0)
+                    pending_same_ip++;
+                if (victim < 0 || ents[i].first < ents[victim].first)
+                    victim = i;
+            }
+        }
+        if (n >= GL_MAX_ENTRIES && victim >= 0) {
+            /* full: evict that oldest pending entry, reuse its slot */
+            hit = victim;
+            snprintf(ents[hit].ip, GL_IP_LEN, "%s", ip24);
+            snprintf(ents[hit].from, 512, "%s", from);
+            snprintf(ents[hit].rcpt, 512, "%s", rcp);
+            ents[hit].first = now;
+            ents[hit].last = now;
+            ents[hit].passed = 0;
+            gl_save(p.tbl, ents, n);
+            recorded = 1;
+        } else if (n < GL_MAX_ENTRIES &&
+                   pending_same_ip < GL_MAX_PENDING_PER_IP) {
             hit = n++;
             snprintf(ents[hit].ip, GL_IP_LEN, "%s", ip24);
             snprintf(ents[hit].from, 512, "%s", from);
@@ -202,24 +273,11 @@ int greylist_check(const Config *cfg, const char *peer_ip,
             ents[hit].last = now;
             ents[hit].passed = 0;
             gl_save(p.tbl, ents, n);
-        }                                /* table full: fail open, no record */
-        accept = 0;
-    } else if (ents[hit].passed) {
-        if (now - ents[hit].last > GL_PASS_TTL) {
-            ents[hit].last = now;        /* keep-alive just before expiry */
-            gl_save(p.tbl, ents, n);
+            recorded = 1;
         }
-        accept = 1;
-    } else if (now - ents[hit].first >= GL_MIN_INTERVAL) {
-        /* retried after the minimum interval: promote to whitelist */
-        ents[hit].passed = 1;
-        ents[hit].last = now;
-        gl_save(p.tbl, ents, n);
-        accept = 1;
-    } else {
-        /* too-early retry: keep the original first-attempt anchor (a client
-         * cannot reset the timer by hammering), reject again */
-        accept = 0;
+        /* recorded → 450 (first attempt); cannot record → 250 (fail open,
+         * G-1: the table must not become a permanent mail blocker) */
+        accept = recorded ? 0 : 1;
     }
 
     gl_unlock(lfd);
@@ -228,8 +286,8 @@ int greylist_check(const Config *cfg, const char *peer_ip,
 
 /* operator override (cmailctl greylist allow): insert/promote a tuple
  * marked as passed — for legitimate senders that never retry */
-void greylist_allow(const Config *cfg, const char *ip,
-                    const char *sender, const char *rcpt)
+int greylist_allow(const Config *cfg, const char *ip,
+                   const char *sender, const char *rcpt)
 {
     char ip24[GL_IP_LEN], from[512], rcp[512];
     gl_ip24(ip, ip24, sizeof ip24);
@@ -244,21 +302,25 @@ void greylist_allow(const Config *cfg, const char *ip,
     int lfd = gl_lock(p.lock);
     if (lfd < 0) {
         log_msg(LOG_ERROR, "greylist: cannot lock %s", p.lock);
-        return;
+        return -1;
     }
     static GlEnt ents[GL_MAX_ENTRIES];
     int n = 0;
-    gl_load(p.tbl, ents, &n, now);
+    if (gl_load(p.tbl, ents, &n, now) < 0) {
+        gl_unlock(lfd);
+        return -1;
+    }
     for (int i = 0; i < n; i++) {
         if (strcmp(ents[i].ip, ip24) == 0 && strcmp(ents[i].from, from) == 0 &&
             strcmp(ents[i].rcpt, rcp) == 0) {
             ents[i].passed = 1;
             ents[i].last = now;
-            gl_save(p.tbl, ents, n);
+            int w = gl_save(p.tbl, ents, n);
             gl_unlock(lfd);
-            return;
+            return w;
         }
     }
+    int rc = -1;
     if (n < GL_MAX_ENTRIES) {
         int hit = n++;
         snprintf(ents[hit].ip, GL_IP_LEN, "%s", ip24);
@@ -267,16 +329,40 @@ void greylist_allow(const Config *cfg, const char *ip,
         ents[hit].first = now;
         ents[hit].last = now;
         ents[hit].passed = 1;
-        gl_save(p.tbl, ents, n);
+        rc = gl_save(p.tbl, ents, n);
+    } else {
+        /* table full of whitelist entries: evict the oldest pending, if
+         * any; an all-whitelist table refuses the operator override */
+        int victim = -1;
+        for (int i = 0; i < n; i++)
+            if (!ents[i].passed &&
+                (victim < 0 || ents[i].first < ents[victim].first))
+                victim = i;
+        if (victim >= 0) {
+            snprintf(ents[victim].ip, GL_IP_LEN, "%s", ip24);
+            snprintf(ents[victim].from, 512, "%s", from);
+            snprintf(ents[victim].rcpt, 512, "%s", rcp);
+            ents[victim].first = now;
+            ents[victim].last = now;
+            ents[victim].passed = 1;
+            rc = gl_save(p.tbl, ents, n);
+        }
     }
+    if (rc < 0)
+        log_msg(LOG_ERROR, "greylist: cannot record allow entry (%s)",
+                strerror(errno));
     gl_unlock(lfd);
+    return rc;
 }
 
 void greylist_clear(const Config *cfg)
 {
     GlPaths p;
     gl_paths(cfg, &p);
-    unlink(p.tbl);
+    int lfd = gl_lock(p.lock);
+    unlink(p.tbl);                       /* under lock: a concurrent save
+                                            cannot revive the table */
+    gl_unlock(lfd);
 }
 
 /* malloc'd human-readable listing (cmailctl greylist list) */

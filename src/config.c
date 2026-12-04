@@ -25,7 +25,8 @@
  *   "max_conns_total": 64,            whole-daemon connection cap
  *   "dkim_selector":   "mail",        DKIM selector (dns/txt publishing)
  *   "dkim_key":        "./certs/dkim.key",  missing key -> outbound unsigned
- *   "greylist":        1,             greylist inbound MX mail (0 = off)
+ *   "greylist":        0,             greylist inbound MX mail (1 = on;
+ *                                     off by default, enable explicitly)
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
  *   "web_admin_salt":  "",
  *   "web_admin_sha256": ""
@@ -63,7 +64,10 @@ void config_defaults(Config *cfg)
     cfg->max_conns_total  = 64;    /* whole-daemon cap (aligns systemd TasksMax) */
     snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
     snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
-    cfg->greylist       = 1;     /* inbound MX greylisting on */
+    /* G-4 (review 8): greylisting is opt-in — a default-on feature broke
+     * `make test` and the deploy self-check, which run default configs
+     * with unauthenticated SMTP clients that would hit the 450 */
+    cfg->greylist       = 0;
 }
 
 static void cfg_str(char *dst, size_t cap, const cJSON *root, const char *key)

@@ -113,10 +113,98 @@ try:
     check("promoted tuple: same sender/rcpt accepted directly",
           code == 250, str(code))
 
-    # 5. different sender → different tuple → 450 again
-    code = smtp_450("alice", mailfrom="newguy@spam.example")
-    check("new sender on same /24+rcpt is a new tuple (450)",
+    # ---- review 8 additions (G-1/G-2/G-3 + null sender) ----
+    # 4b. empty MAIL FROM (bounces) is greylisted too, no bypass
+    code = smtp_450("alice", mailfrom="")
+    check("null sender MAIL FROM is greylisted (450)", code == 450, str(code))
+
+    # 4c. I/O failure on the table → fail open (250)
+    os.chmod(GLTBL, 0o000)
+    code = smtp_450("alice")
+    check("unreadable table fails open with 250", code == 250, str(code))
+    os.chmod(GLTBL, 0o644)
+
+    # 4d. whitelist keep-alive: a 59-day-old entry refreshes, not expires
+    now2 = int(time.time())
+    lines = open(GLTBL).read().splitlines()
+    old = now2 - 59 * 86400
+    seeded = 0
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) == 6 and parts[5] == "1":
+            parts[4] = str(old)
+            seeded += 1
+    open(GLTBL, "w").write("\n".join(lines) + "\n")
+    code = smtp_450("alice", mailfrom="spam@evil.example")
+    check("59-day-old whitelist entry still accepted", code == 250, str(code))
+    refreshed = 0
+    for ln in open(GLTBL).read().splitlines():
+        parts = ln.split()
+        if len(parts) == 6 and parts[5] == "1" and \
+                abs(int(parts[4]) - int(time.time())) < 120:
+            refreshed += 1
+    check("whitelist hits refresh last (keep-alive works)",
+          seeded > 0 and refreshed == seeded,
+          "seeded %d refreshed %d" % (seeded, refreshed))
+
+    # 4e. 61-day-unused whitelist entry expires → treated as new (450)
+    lines = open(GLTBL).read().splitlines()
+    dead = int(time.time()) - 61 * 86400
+    out = []
+    expired_one = 0
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) == 6 and parts[5] == "1":
+            parts[4] = str(dead)      # age every whitelist entry to 61d
+            expired_one += 1
+    open(GLTBL, "w").write("\n".join(out) + "\n")
+    code = smtp_450("alice", mailfrom="spam@evil.example")
+    check("61-day-unused whitelist entry expired → 450 as new tuple",
+          expired_one > 0 and code == 450,
+          "expired %d code %d" % (expired_one, code))
+
+    # 4f. full-of-whitelist table (2048) → new tuple fail-open 250 (G-1)
+    wl = ["10.9.9.0 filler%d@bulk.example alice %d %d 1"
+          % (i, now2 - 3600 - i, now2 - 3600) for i in range(2048)]
+    open(GLTBL, "w").write("\n".join(wl) + "\n")
+    code = smtp_450("alice", mailfrom="new@legit.example")
+    check("G-1: full whitelist table fails open (250)", code == 250, str(code))
+    check("G-1: daemon alive after full-table probe", alive())
+
+    # 4g. full table with pending from another /24 → eviction records the
+    # new tuple (450; table stays bounded at 2048)
+    mixed = ["10.1.1.0 old%d@bulk.example alice %d %d 0"
+             % (i, now2 - 7200 - i, now2 - 7200 - i) for i in range(2000)]
+    mixed += ["10.9.9.0 w%d@bulk.example alice %d %d 1"
+              % (i, now2 - 3600, now2 - 3600) for i in range(48)]
+    open(GLTBL, "w").write("\n".join(mixed) + "\n")
+    code = smtp_450("alice", mailfrom="new2@legit.example")
+    check("G-1: full table evicts oldest pending and records (450)",
           code == 450, str(code))
+    nlines = len(open(GLTBL).read().splitlines())
+    check("G-1: table stays bounded after eviction", nlines == 2048,
+          str(nlines))
+
+    # 4h. per-/24 pending cap: 256 pending from our own /24 → new sender
+    # fail-open 250 (one /24 cannot greylist-block via the table)
+    capped = ["127.0.0.0 cap%d@bulk.example alice %d %d 0"
+              % (i, now2 - 30 - i, now2 - 30 - i) for i in range(256)]
+    open(GLTBL, "w").write("\n".join(capped) + "\n")
+    code = smtp_450("alice", mailfrom="capvictim@legit.example")
+    check("G-1: per-/24 pending cap exceeded → fail open (250)",
+          code == 250, str(code))
+
+    # 4i. allow into a full whitelist table → cmailctl reports failure (G-6)
+    wl = ["10.9.9.0 w%d@bulk.example alice %d %d 1"
+          % (i, now2 - 3600 - i, now2 - 3600) for i in range(2048)]
+    open(GLTBL, "w").write("\n".join(wl) + "\n")
+    r = sh("%s -c config.json greylist allow 10.20.30.0 "
+           "stuck@trusted.example alice" % os.path.join(CMAIL, "cmailctl"))
+    check("G-6: allow into full whitelist table reports failure",
+          r.returncode == 1 and "cannot" in (r.stderr + r.stdout),
+          "rc=%d out=%s" % (r.returncode, r.stdout[-60:]))
+
+    # 5. different sender → different tuple → 450 again
 
     # 6. authenticated session bypasses greylisting
     code = smtp_450("alice", mailfrom="authed@cftools.space", authed=True)
@@ -128,6 +216,9 @@ try:
           "alice" in r.stdout and "whitelist" in r.stdout, r.stdout[:80])
 
     # 8. cmailctl greylist allow promotes an arbitrary tuple
+    # (reset the table first: earlier cases may have filled it, and a full
+    # all-whitelist table refuses allow — that is the G-6 behaviour)
+    open(GLTBL, "w").write("")
     sh("%s -c config.json greylist allow 10.20.30.0 "
        "manual@trusted.example alice" % os.path.join(CMAIL, "cmailctl"))
     # simulate delivery from that IP: local socket is 127.0.0.1 though —

@@ -245,8 +245,14 @@ int main(int argc, char **argv)
                         "usage: cmailctl greylist allow <ip> <sender> <rcpt>\n");
                 return 1;
             }
-            greylist_allow(&cfg, argv[argi + 1], argv[argi + 2],
-                           argv[argi + 3]);
+            if (greylist_allow(&cfg, argv[argi + 1], argv[argi + 2],
+                               argv[argi + 3]) < 0) {
+                /* G-6: a full whitelist table refuses the override — report
+                 * it instead of printing a misleading success */
+                fprintf(stderr, "greylist: cannot record allow entry "
+                                "(I/O error or table full)\n");
+                return 1;
+            }
             printf("allowed\n");
             return 0;
         }
