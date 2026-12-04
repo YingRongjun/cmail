@@ -67,3 +67,18 @@ G-1（表满/per-/24 上限 + 淘汰 + fail-open）、G-4（灰名单改为 opt-
 
 1. **立即**：M-1（写路径 fail-open）、M-2（修正两条伪通过测试）；
 2. **短期**：L-1（clear 锁失败分支）、L-2（keep-alive 写盘节流）。
+
+---
+
+## 修复实施记录（2026-12-04 当日全部完成 ✅）
+
+| 项 | 修复 | 验证 |
+|----|------|------|
+| M-1 | 三处决策性 `gl_save` 返回值纳入判断：记录/转正失败 → `accept=1` 并记 ERROR（I/O 故障期间邮件放行，不再持续 450）；keep-alive 失败仅记日志（邮件本就放行）；`gl_load` 读循环后补 `ferror()` 检查 | 静态核对 + 回归 |
+| M-2 | 4d 改为回写修改后的行（`lines[i] = " ".join(parts)`）；4e 逐行 `out.append`；新增"老化表写回非空"断言。**mutation 验证**：临时禁用 keep-alive 刷新（`if (0)`）→ 编译 → 套件运行 → 刷新断言如预期失败 → 还原后 21/21 全过 | mutation + 21/21 |
+| L-1 | `greylist_clear` 锁失败时拒绝 unlink 并记 ERROR | 静态核对 |
+| L-2 | 白名单 keep-alive 节流：仅 `now - last >= 86400` 时刷新写盘；60 天过期语义不变 | 静态核对 + 回归 |
+
+另新增 `tests/run_gl_isolated.sh`：灰名单套件的隔离运行器（清理非生产实例的僵尸 cmaild → 确认测试端口空闲 → 运行 → 清理），杜绝此前两轮"僵尸 daemon 抢答"造成的假失败。
+
+**回归**：`test_greylist.py` **21/21**（含 M-2 修复后的真测试）、`test_relay_regress.py` 6/6、`test_dkim_verify.py` 4/4、生产 active。
