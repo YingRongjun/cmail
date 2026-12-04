@@ -218,6 +218,7 @@ class Maild:
             # the big-mailbox stress section opens 8 concurrent sessions from
             # one address, so the test instance gets a higher per-IP limit
             "max_conn_per_ip": 32,
+            "greylist": 0,   # covered by tests/test_greylist.py
             "verbose": 0,
         })
         with open(self.cfgpath, "w") as f:

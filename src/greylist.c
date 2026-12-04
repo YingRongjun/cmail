@@ -1,0 +1,306 @@
+/* greylist.c - strict-tuple greylisting for inbound MX traffic.
+ *
+ * cmaild serves every connection in its own forked process, so the tuple
+ * table lives in <data_dir>/greylist.tsv, one
+ *   "<ip24> <sender> <rcpt> <first> <last> <passed>" line per tuple,
+ * under an fcntl lock on <data_dir>/greylist.lock (same pattern as
+ * authfail.c).
+ *
+ * Policy (strict tuple mode): the tuple is (IP /24, envelope sender,
+ * recipient). An unknown tuple gets a temporary 450; a legitimate MTA
+ * retries (RFC 5321 §4.5.4.1) after a few minutes and the tuple is
+ * promoted to the whitelist. Spam-sending software mostly does not
+ * retry and is filtered. Rules:
+ *   - the retry must come at least GL_MIN_INTERVAL seconds after the
+ *     first attempt (a retry arriving sooner resets nothing: the timer
+ *     is anchored at the first attempt and cannot be reset by the client);
+ *   - IP matching is relaxed to /24 so retries from another server of
+ *     the same provider pool are recognized;
+ *   - whitelisted tuples expire after GL_PASS_TTL without use;
+ *     unretried pending tuples expire after GL_PENDING_TTL;
+ *   - expired entries are dropped during the next lookup (no timer);
+ *   - any I/O problem fails OPEN (mail is evaluated normally).
+ */
+#include "common.h"
+#include <sys/file.h>
+
+#define GL_MIN_INTERVAL 300            /* seconds before a retry promotes */
+#define GL_PASS_TTL     (60L * 24 * 3600)   /* whitelist entry lifetime  */
+#define GL_PENDING_TTL  (7L * 24 * 3600)    /* unretried entry lifetime  */
+#define GL_MAX_ENTRIES  2048
+#define GL_IP_LEN       64
+
+typedef struct {
+    char ip[GL_IP_LEN];
+    char from[512];
+    char rcpt[512];
+    long first;
+    long last;
+    int passed;
+} GlEnt;
+
+typedef struct { char tbl[600]; char lock[600]; } GlPaths;
+
+static void gl_paths(const Config *cfg, GlPaths *p)
+{
+    snprintf(p->tbl,  sizeof p->tbl,  "%s/greylist.tsv",  cfg->data_dir);
+    snprintf(p->lock, sizeof p->lock, "%s/greylist.lock", cfg->data_dir);
+}
+
+/* exclusive lock with a bounded wait (~1s): mail flow must never hang on
+ * a lock some other process is holding */
+static int gl_lock(const char *path)
+{
+    int fd = open(path, O_CREAT | O_RDWR, 0600);
+    if (fd < 0)
+        return -1;
+    struct flock fl;
+    memset(&fl, 0, sizeof fl);
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    for (int i = 0; i < 50; i++) {
+        if (flock(fd, LOCK_EX) == 0)
+            return fd;
+        if (errno != EACCES && errno != EAGAIN)
+            break;
+        usleep(20000);
+    }
+    close(fd);
+    return -1;
+}
+
+static void gl_unlock(int fd)
+{
+    if (fd >= 0)
+        flock(fd, LOCK_UN);
+    close(fd);
+}
+
+/* load and prune: whitelisted tuples unused past GL_PASS_TTL and pending
+ * tuples older than GL_PENDING_TTL are dropped; corrupt lines dropped */
+static int gl_load(const char *path, GlEnt *ents, int *n, time_t now)
+{
+    *n = 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    char line[1400];
+    while (fgets(line, sizeof line, f)) {
+        char ip[GL_IP_LEN], from[512], rcpt[512];
+        long long first = 0, last = 0;
+        int passed = 0;
+        if (sscanf(line, "%63s %511s %511s %lld %lld %d",
+                   ip, from, rcpt, &first, &last, &passed) != 6)
+            continue;
+        if (first <= 0 || first > (long long)now + 60)
+            continue;
+        if (passed) {
+            if (now - (time_t)last >= GL_PASS_TTL)
+                continue;                /* whitelist entry expired */
+        } else {
+            if (now - (time_t)first >= GL_PENDING_TTL)
+                continue;                /* never retried: forget */
+        }
+        if (*n >= GL_MAX_ENTRIES)
+            break;
+        snprintf(ents[*n].ip, GL_IP_LEN, "%s", ip);
+        snprintf(ents[*n].from, 512, "%s", from);
+        snprintf(ents[*n].rcpt, 512, "%s", rcpt);
+        ents[*n].first = (time_t)first;
+        ents[*n].last = (time_t)last;
+        ents[*n].passed = passed;
+        (*n)++;
+    }
+    fclose(f);
+    return 0;
+}
+
+/* replace the table atomically (tmp + rename); throwaway state, no fsync */
+static int gl_save(const char *path, const GlEnt *ents, int n)
+{
+    char tmp[640];
+    snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return -1;
+    int rc = 0;
+    for (int i = 0; i < n && rc == 0; i++) {
+        char line[1300];
+        int len = snprintf(line, sizeof line, "%s %s %s %ld %ld %d\n",
+                           ents[i].ip, ents[i].from, ents[i].rcpt,
+                           ents[i].first, ents[i].last, ents[i].passed);
+        if (len < 0 || fd_write_all(fd, line, (size_t)len) < 0)
+            rc = -1;
+    }
+    close(fd);
+    if (rc == 0 && rename(tmp, path) < 0)
+        rc = -1;
+    if (rc < 0)
+        unlink(tmp);
+    return rc;
+}
+
+/* mask an IPv4 address to its /24 network ("a.b.c.0"); anything that does
+ * not parse as dotted quad is used verbatim */
+static void gl_ip24(const char *ip, char *out, size_t cap)
+{
+    int a = -1, b = -1, c = -1, d = -1;
+    if (sscanf(ip, "%d.%d.%d.%d", &a, &b, &c, &d) == 4 &&
+        a >= 0 && a <= 255 && b >= 0 && b <= 255 &&
+        c >= 0 && c <= 255 && d >= 0 && d <= 255)
+        snprintf(out, cap, "%d.%d.%d.0", a, b, c);
+    else
+        snprintf(out, cap, "%s", ip);
+}
+
+/* look up (ip/24, sender, recipient). returns 1 = accept (known/promoted),
+ * 0 = greylist (unknown or retried too early). Mutates the table:
+ * unknown tuples are recorded, promotions and keep-alives are written. */
+int greylist_check(const Config *cfg, const char *peer_ip,
+                   const char *sender, const char *rcpt)
+{
+    if (!cfg->greylist || !peer_ip || !*peer_ip ||
+        !sender || !*sender || !rcpt || !*rcpt)
+        return 1;                        /* disabled / bad args: fail open */
+
+    char ip24[GL_IP_LEN], from[512], rcp[512];
+    gl_ip24(peer_ip, ip24, sizeof ip24);
+    snprintf(from, sizeof from, "%.511s", sender);
+    snprintf(rcp, sizeof rcp, "%.511s", rcpt);
+    str_lower(from);
+    str_lower(rcp);
+
+    GlPaths p;
+    gl_paths(cfg, &p);
+    time_t now = time(NULL);
+    int lfd = gl_lock(p.lock);
+    if (lfd < 0)
+        return 1;                        /* fail open */
+
+    static GlEnt ents[GL_MAX_ENTRIES];   /* single-threaded child process */
+    int n = 0;
+    gl_load(p.tbl, ents, &n, now);       /* prunes expired entries */
+
+    int hit = -1;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(ents[i].ip, ip24) == 0 && strcmp(ents[i].from, from) == 0 &&
+            strcmp(ents[i].rcpt, rcp) == 0) {
+            hit = i;
+            break;
+        }
+    }
+
+    int accept;
+    if (hit < 0) {
+        /* unknown tuple: record first attempt, temporary-reject */
+        if (n < GL_MAX_ENTRIES) {
+            hit = n++;
+            snprintf(ents[hit].ip, GL_IP_LEN, "%s", ip24);
+            snprintf(ents[hit].from, 512, "%s", from);
+            snprintf(ents[hit].rcpt, 512, "%s", rcp);
+            ents[hit].first = now;
+            ents[hit].last = now;
+            ents[hit].passed = 0;
+            gl_save(p.tbl, ents, n);
+        }                                /* table full: fail open, no record */
+        accept = 0;
+    } else if (ents[hit].passed) {
+        if (now - ents[hit].last > GL_PASS_TTL) {
+            ents[hit].last = now;        /* keep-alive just before expiry */
+            gl_save(p.tbl, ents, n);
+        }
+        accept = 1;
+    } else if (now - ents[hit].first >= GL_MIN_INTERVAL) {
+        /* retried after the minimum interval: promote to whitelist */
+        ents[hit].passed = 1;
+        ents[hit].last = now;
+        gl_save(p.tbl, ents, n);
+        accept = 1;
+    } else {
+        /* too-early retry: keep the original first-attempt anchor (a client
+         * cannot reset the timer by hammering), reject again */
+        accept = 0;
+    }
+
+    gl_unlock(lfd);
+    return accept;
+}
+
+/* operator override (cmailctl greylist allow): insert/promote a tuple
+ * marked as passed — for legitimate senders that never retry */
+void greylist_allow(const Config *cfg, const char *ip,
+                    const char *sender, const char *rcpt)
+{
+    char ip24[GL_IP_LEN], from[512], rcp[512];
+    gl_ip24(ip, ip24, sizeof ip24);
+    snprintf(from, sizeof from, "%.511s", sender);
+    snprintf(rcp, sizeof rcp, "%.511s", rcpt);
+    str_lower(from);
+    str_lower(rcp);
+
+    GlPaths p;
+    gl_paths(cfg, &p);
+    time_t now = time(NULL);
+    int lfd = gl_lock(p.lock);
+    if (lfd < 0) {
+        log_msg(LOG_ERROR, "greylist: cannot lock %s", p.lock);
+        return;
+    }
+    static GlEnt ents[GL_MAX_ENTRIES];
+    int n = 0;
+    gl_load(p.tbl, ents, &n, now);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(ents[i].ip, ip24) == 0 && strcmp(ents[i].from, from) == 0 &&
+            strcmp(ents[i].rcpt, rcp) == 0) {
+            ents[i].passed = 1;
+            ents[i].last = now;
+            gl_save(p.tbl, ents, n);
+            gl_unlock(lfd);
+            return;
+        }
+    }
+    if (n < GL_MAX_ENTRIES) {
+        int hit = n++;
+        snprintf(ents[hit].ip, GL_IP_LEN, "%s", ip24);
+        snprintf(ents[hit].from, 512, "%s", from);
+        snprintf(ents[hit].rcpt, 512, "%s", rcp);
+        ents[hit].first = now;
+        ents[hit].last = now;
+        ents[hit].passed = 1;
+        gl_save(p.tbl, ents, n);
+    }
+    gl_unlock(lfd);
+}
+
+void greylist_clear(const Config *cfg)
+{
+    GlPaths p;
+    gl_paths(cfg, &p);
+    unlink(p.tbl);
+}
+
+/* malloc'd human-readable listing (cmailctl greylist list) */
+void greylist_list(const Config *cfg, char **out)
+{
+    GlPaths p;
+    gl_paths(cfg, &p);
+    time_t now = time(NULL);
+    Buf b = {0};
+    static GlEnt ents[GL_MAX_ENTRIES];
+    int n = 0;
+    int lfd = gl_lock(p.lock);
+    gl_load(p.tbl, ents, &n, now);
+    if (lfd >= 0)
+        gl_unlock(lfd);
+    for (int i = 0; i < n; i++) {
+        char st[16];
+        snprintf(st, sizeof st, "%s", ents[i].passed ? "whitelist" : "pending");
+        buf_appendf(&b,
+                    "%.64s  %.120s -> %.120s  %s  first=%ld last=%ld\n",
+                    ents[i].ip, ents[i].from, ents[i].rcpt, st,
+                    (long)ents[i].first, (long)ents[i].last);
+    }
+    if (n == 0)
+        buf_appendf(&b, "(greylist table empty: %s)\n", p.tbl);
+    *out = b.d ? b.d : strdup("");
+}

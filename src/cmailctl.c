@@ -20,6 +20,8 @@ static void usage(void)
         "                              and prints the credentials ONCE)\n"
         "  dkim                        generate the DKIM signing key and print\n"
         "                              the DNS TXT record to publish\n"
+        "  greylist [list|clear|       greylisting table management\n"
+        "          allow <ip> <snd> <rcpt>]  (list is the default)\n"
         "  selftest                    run built-in self tests\n");
 }
 
@@ -223,6 +225,35 @@ int main(int argc, char **argv)
 
     if (!strcmp(cmd, "selftest"))
         return cmd_selftest();
+    if (!strcmp(cmd, "greylist")) {
+        const char *ga = argi < argc ? argv[argi] : NULL;
+        if (!ga || !strcmp(ga, "list")) {
+            char *txt = NULL;
+            greylist_list(&cfg, &txt);
+            fputs(txt, stdout);
+            free(txt);
+            return 0;
+        }
+        if (!strcmp(ga, "clear")) {
+            greylist_clear(&cfg);
+            printf("greylist table cleared\n");
+            return 0;
+        }
+        if (!strcmp(ga, "allow")) {
+            if (argi + 3 >= argc) {
+                fprintf(stderr,
+                        "usage: cmailctl greylist allow <ip> <sender> <rcpt>\n");
+                return 1;
+            }
+            greylist_allow(&cfg, argv[argi + 1], argv[argi + 2],
+                           argv[argi + 3]);
+            printf("allowed\n");
+            return 0;
+        }
+        fprintf(stderr,
+                "usage: cmailctl greylist [list|clear|allow <ip> <sender> <rcpt>]\n");
+        return 1;
+    }
     if (!strcmp(cmd, "dkim")) {
         /* generate the signing key (if absent) and print the DNS TXT
          * record to publish at <selector>._domainkey.<domain> */

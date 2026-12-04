@@ -29,7 +29,7 @@ IMAPS_PORT ?= 993
 ALL_SRC := $(wildcard src/*.c)
 DAEMON_SRC := $(filter-out src/cmailctl.c,$(ALL_SRC)) third_party/cjson/cJSON.c
 CTL_SRC := src/cmailctl.c src/util.c src/config.c src/log.c src/tls.c \
-           src/sha256.c src/auth.c src/dkim.c third_party/cjson/cJSON.c
+           src/sha256.c src/auth.c src/dkim.c src/greylist.c third_party/cjson/cJSON.c
 
 all: cmaild cmailctl
 

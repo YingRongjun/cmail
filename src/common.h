@@ -81,6 +81,8 @@ typedef struct {
     /* outbound direct-to-MX delivery + DKIM signing */
     char dkim_selector[64];
     char dkim_key[512];
+    /* greylisting for inbound MX traffic (strict tuple mode); 0 disables */
+    int  greylist;
 } Config;
 
 void config_defaults(Config *cfg);
@@ -326,5 +328,16 @@ int  dkim_sign(const Config *cfg, const char *msg, size_t len, Buf *out);
 /* generate a 2048-bit key at keypath and return the DNS TXT record */
 int  dkim_keygen(const char *keypath, const char *domain, const char *selector,
                  char *txt, size_t txtcap);
+
+/* ------------------------------------------------------------------ */
+/* greylisting (inbound MX spam filter, strict tuple mode)             */
+/* ------------------------------------------------------------------ */
+/* returns 1 = accept, 0 = greylist (caller replies 450); mutates the table */
+int  greylist_check(const Config *cfg, const char *peer_ip,
+                    const char *sender, const char *rcpt);
+void greylist_allow(const Config *cfg, const char *ip,
+                    const char *sender, const char *rcpt);
+void greylist_clear(const Config *cfg);
+void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 
 #endif /* CMAIL_COMMON_H */

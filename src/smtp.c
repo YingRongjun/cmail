@@ -276,6 +276,20 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                 /* local recipient (MX role, no authentication required):
                  * bare name, the mail domain, or the server's own hostname */
                 if (auth_exists(cfg, local)) {
+                    /* greylisting (strict tuple): unknown (IP/24, sender,
+                     * recipient) on an unauthenticated MX session gets a
+                     * temporary 450 — legitimate MTAs retry and are then
+                     * whitelisted; authenticated sessions skip it */
+                    if (!authed && cfg->greylist &&
+                        !greylist_check(cfg, peer, mailfrom, local)) {
+                        log_msg(LOG_INFO,
+                                "smtp: greylisted %s from %s (rcpt %s)",
+                                mailfrom, peer, local);
+                        write_str(fd,
+                                  "450 4.7.1 Greylisted, please try again "
+                                  "later\r\n");
+                        continue;
+                    }
                     snprintf(rcpts[nrcpt++], 512, "%s", local);
                     log_msg(LOG_DEBUG, "smtp: RCPT TO:<%s> ok", local);
                     write_str(fd, "250 2.1.5 OK\r\n");

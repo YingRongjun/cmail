@@ -25,6 +25,7 @@
  *   "max_conns_total": 64,            whole-daemon connection cap
  *   "dkim_selector":   "mail",        DKIM selector (dns/txt publishing)
  *   "dkim_key":        "./certs/dkim.key",  missing key -> outbound unsigned
+ *   "greylist":        1,             greylist inbound MX mail (0 = off)
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
  *   "web_admin_salt":  "",
  *   "web_admin_sha256": ""
@@ -62,6 +63,7 @@ void config_defaults(Config *cfg)
     cfg->max_conns_total  = 64;    /* whole-daemon cap (aligns systemd TasksMax) */
     snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
     snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
+    cfg->greylist       = 1;     /* inbound MX greylisting on */
 }
 
 static void cfg_str(char *dst, size_t cap, const cJSON *root, const char *key)
@@ -122,6 +124,7 @@ int config_load(const char *path, Config *cfg)
     cfg_int(&cfg->max_conns_total,   root, "max_conns_total");
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
+    cfg_int(&cfg->greylist,      root, "greylist");
     cJSON_Delete(root);
     free(content);
     return 0;
@@ -192,6 +195,7 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddNumberToObject(root, "max_conns_total",  (double)cfg->max_conns_total);
     cJSON_AddStringToObject(root, "dkim_selector",    cfg->dkim_selector);
     cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
+    cJSON_AddNumberToObject(root, "greylist",         (double)cfg->greylist);
 
     char *s = cJSON_Print(root); /* pretty-printed, malloc'd */
     int rc = s ? file_write_atomic(path, s, strlen(s)) : -1;
