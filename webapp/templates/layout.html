@@ -43,6 +43,14 @@
   .logoutbtn { background:none; color:#c9d1d9; border:1px solid #444c56;
       padding:2px 10px; border-radius:6px; font-size:13px; margin:0; cursor:pointer; }
   .logoutbtn:hover { background:#32383f; }
+  /* config page tabs */
+  .tab-nav { display:flex; gap:6px; margin:0 0 14px; border-bottom:1px solid var(--line); }
+  .tab-btn { background:none; color:#8b949e; border:1px solid var(--line); border-bottom:none;
+      padding:6px 14px; border-radius:6px 6px 0 0; font-size:13px; cursor:pointer; }
+  .tab-btn:hover { color:#c9d1d9; }
+  .tab-btn.active { background:#1c2128; color:#e6edf3; border-color:#444c56; }
+  .tab-pane { display:none; }
+  .tab-pane.active { display:block; }
 </style>
 </head>
 <body>

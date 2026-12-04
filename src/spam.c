@@ -240,7 +240,8 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                           "Host: %s\r\n"
                           "Content-Type: application/json\r\n"
                           "Connection: close\r\n"
-                          "Content-Length: %zu\r\n",
+                          "Content-Length: %zu\r\n"
+                          "\r\n",                            /* 头块结束空行 */
                           path, host, blen);
         int wfail = 0;
         if (cfg->spam_api_key[0]) {

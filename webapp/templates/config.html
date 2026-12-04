@@ -19,8 +19,18 @@
   <h2>守护进程参数(config.json)</h2>
   {{if .CfgMissing}}<p class="flash bad" style="margin:0 0 10px">config.json 不存在,下面是内置默认值,保存后将在服务目录创建该文件。</p>{{end}}
   {{if .CfgErr}}<p class="flash bad" style="margin:0 0 10px">config.json 解析失败:{{.CfgErr}}(下面是内置默认值,保存可修复该文件)</p>{{end}}
-  <form method="post" action="/config/save">
+
+  <div class="tab-nav">
+    <button type="button" class="tab-btn active" data-tab="basic">基本</button>
+    <button type="button" class="tab-btn" data-tab="ports">端口与 TLS</button>
+    <button type="button" class="tab-btn" data-tab="security">安全防护</button>
+    <button type="button" class="tab-btn" data-tab="model">决策模型</button>
+  </div>
+
+  <!-- ---- Tab 1: 基本 ---- -->
+  <form id="tab-basic" class="tab-pane active" method="post" action="/config/save">
     {{.CSRF}}
+    <input type="hidden" name="tab" value="basic">
     <div class="grid">
       <div>
         <label>hostname — 主机名(问候语 / Received 头)</label>
@@ -36,6 +46,21 @@
         </select>
       </div>
       <div>
+        <label>data_dir — 存储根目录(相对服务目录或绝对路径)</label>
+        <input type="text" name="data_dir" value="{{.Cfg.DataDir}}">
+        <label>users_file — 用户数据库路径</label>
+        <input type="text" name="users_file" value="{{.Cfg.UsersFile}}">
+      </div>
+    </div>
+    <button type="submit">保存基本设置</button>
+  </form>
+
+  <!-- ---- Tab 2: 端口与 TLS ---- -->
+  <form id="tab-ports" class="tab-pane" method="post" action="/config/save">
+    {{.CSRF}}
+    <input type="hidden" name="tab" value="ports">
+    <div class="grid">
+      <div>
         <label>smtp_port — MX 收信端口(标准 25,服务器间投递,0=关闭)</label>
         <input type="number" name="smtp_port" value="{{.Cfg.SMTPPort}}">
         <label>smtps_port — SMTP over TLS(标准 465)</label>
@@ -47,54 +72,50 @@
         <label>max_mail_size — 单封邮件上限(字节)</label>
         <input type="number" name="max_mail_size" value="{{.Cfg.MaxMailSize}}">
       </div>
-    </div>
-    <div class="grid">
-      <div>
-        <label>data_dir — 存储根目录(相对服务目录或绝对路径)</label>
-        <input type="text" name="data_dir" value="{{.Cfg.DataDir}}">
-      </div>
-      <div>
-        <label>users_file — 用户数据库路径</label>
-        <input type="text" name="users_file" value="{{.Cfg.UsersFile}}">
-      </div>
-    </div>
-    <div class="grid">
       <div>
         <label>tls_cert — 证书路径(PEM)</label>
         <input type="text" name="tls_cert" value="{{.Cfg.TLSCert}}">
-      </div>
-      <div>
         <label>tls_key — 私钥路径(PEM)</label>
         <input type="text" name="tls_key" value="{{.Cfg.TLSKey}}">
       </div>
     </div>
+    <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
+    <button type="submit">保存端口与 TLS</button>
+  </form>
+
+  <!-- ---- Tab 3: 安全防护 ---- -->
+  <form id="tab-security" class="tab-pane" method="post" action="/config/save">
+    {{.CSRF}}
+    <input type="hidden" name="tab" value="security">
     <div class="grid">
       <div>
+        <label>greylist — 灰名单开关(1=启用 MX 入站灰名单,0=关闭)</label>
+        <select name="greylist">
+          <option value="1" {{if eq .Cfg.Greylist 1}}selected{{end}}>1(启用)</option>
+          <option value="0" {{if eq .Cfg.Greylist 0}}selected{{end}}>0(关闭)</option>
+        </select>
         <label>auth_fail_max — 认证失败限速:窗口内允许的失败次数(0=关闭)</label>
         <input type="number" name="auth_fail_max" value="{{.Cfg.AuthFailMax}}">
-      </div>
-      <div>
         <label>auth_fail_window — 统计窗口(秒)</label>
         <input type="number" name="auth_fail_window" value="{{.Cfg.AuthFailWindow}}">
-      </div>
-    </div>
-    <div class="grid">
-      <div>
-        <label>web_session_ttl — 管理台登录有效期(秒,服务端强制)</label>
-        <input type="number" name="web_session_ttl" value="{{.Cfg.WebSessionTTL}}">
+        <p class="muted">认证失败限速按来源地址计数,POP3/IMAP 与管理台登录共用同一组阈值;达上限后该地址的登录在窗口结束前一律拒绝(成功登录不会清零计数)。</p>
       </div>
       <div>
         <label>max_conn_per_ip — 单 IP 并发连接上限(防洪)</label>
         <input type="number" name="max_conn_per_ip" value="{{.Cfg.MaxConnPerIP}}">
         <label>max_conns_total — 守护进程并发连接总上限</label>
         <input type="number" name="max_conns_total" value="{{.Cfg.MaxConnsTotal}}">
-        <label>greylist — 灰名单开关(1=启用 MX 入站灰名单,0=关闭)</label>
-        <select name="greylist">
-          <option value="1" {{if eq .Cfg.Greylist 1}}selected{{end}}>1(启用)</option>
-          <option value="0" {{if eq .Cfg.Greylist 0}}selected{{end}}>0(关闭)</option>
-        </select>
+        <label>web_session_ttl — 管理台登录有效期(秒,服务端强制)</label>
+        <input type="number" name="web_session_ttl" value="{{.Cfg.WebSessionTTL}}">
       </div>
     </div>
+    <button type="submit">保存安全防护</button>
+  </form>
+
+  <!-- ---- Tab 4: 决策模型 ---- -->
+  <form id="tab-model" class="tab-pane" method="post" action="/config/save">
+    {{.CSRF}}
+    <input type="hidden" name="tab" value="model">
     <div class="grid">
       <div>
         <label>spam_filter — 垃圾分类 API 开关(0=关闭,决策模型外挂)</label>
@@ -120,9 +141,25 @@
         分类只会把邮件路由到垃圾邮件文件夹,永不拒收或删除。</p>
       </div>
     </div>
-    <p class="muted">认证失败限速按来源地址计数,POP3/IMAP 与管理台登录共用同一组阈值;达上限后该地址的登录在窗口结束前一律拒绝(成功登录不会清零计数)。</p>
-    <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
-    <button type="submit">保存配置</button>
+    <button type="submit">保存决策模型</button>
   </form>
 </div>
+
+<script>
+(function () {
+  function activateTab(name) {
+    document.querySelectorAll('.tab-pane').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'tab-' + name);
+    });
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tab === name);
+    });
+  }
+  document.querySelectorAll('.tab-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () { activateTab(btn.dataset.tab); });
+  });
+  var t = new URLSearchParams(location.search).get('tab');
+  if (t) activateTab(t);
+})();
+</script>
 {{end}}

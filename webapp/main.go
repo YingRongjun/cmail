@@ -214,6 +214,21 @@ func (a *App) updateConfig(mutate func(*Config) error) error {
 	return a.saveConfig(cfg)
 }
 
+// formTab reads the tab hint from a config form POST, restricted to
+// lowercase letters so it can be safely echoed into the redirect URL.
+func formTab(r *http.Request) string {
+	t := strings.TrimSpace(r.FormValue("tab"))
+	if t == "" {
+		return ""
+	}
+	for _, c := range t {
+		if c < 'a' || c > 'z' {
+			return ""
+		}
+	}
+	return t
+}
+
 func validateConfig(cfg Config) []string {
 	var probs []string
 	if strings.TrimSpace(cfg.Hostname) == "" {
@@ -933,8 +948,13 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/config", http.StatusSeeOther)
 		return
 	}
+	tab := formTab(r) // return the operator to the tab they saved from
+	failTo := "/config"
+	if tab != "" {
+		failTo = "/config?tab=" + tab
+	}
 	if !csrfOK(r) {
-		flashRedirect(w, r, "/config", "", "请求校验失败(CSRF),请重试")
+		flashRedirect(w, r, failTo, "", "请求校验失败(CSRF),请重试")
 		return
 	}
 	// The load, the merge and the save run as one locked read-modify-write
@@ -949,14 +969,18 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if len(errs) > 0 {
-		flashRedirect(w, r, "/config", "", strings.Join(errs, ";"))
+		flashRedirect(w, r, failTo, "", strings.Join(errs, ";"))
 		return
 	}
 	if saveErr != nil {
-		flashRedirect(w, r, "/config", "", "保存失败: "+saveErr.Error())
+		flashRedirect(w, r, failTo, "", "保存失败: "+saveErr.Error())
 		return
 	}
-	flashRedirect(w, r, "/config", "配置已保存。服务运行中时需重启后生效。", "")
+	okTo := "/config"
+	if tab != "" {
+		okTo = "/config?tab=" + tab
+	}
+	flashRedirect(w, r, okTo, "配置已保存。服务运行中时需重启后生效。", "")
 }
 
 func (a *App) handleService(w http.ResponseWriter, r *http.Request) {
