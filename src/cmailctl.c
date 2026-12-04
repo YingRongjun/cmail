@@ -235,7 +235,13 @@ int main(int argc, char **argv)
             return 0;
         }
         if (!strcmp(ga, "clear")) {
-            greylist_clear(&cfg);
+            if (greylist_clear(&cfg) < 0) {
+                /* G-5/G-6 symmetry: a refused clear must not print a
+                 * misleading success */
+                fprintf(stderr, "greylist: cannot clear (table lock "
+                                "unavailable), table NOT cleared\n");
+                return 1;
+            }
             printf("greylist table cleared\n");
             return 0;
         }

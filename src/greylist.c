@@ -370,19 +370,22 @@ int greylist_allow(const Config *cfg, const char *ip,
     return rc;
 }
 
-void greylist_clear(const Config *cfg)
+int greylist_clear(const Config *cfg)
 {
     GlPaths p;
     gl_paths(cfg, &p);
     int lfd = gl_lock(p.lock);
     if (lfd < 0) {
         /* L-1: without the lock a concurrent save could rename the table
-         * right back after our unlink — refuse instead */
+         * right back after our unlink — refuse instead. Returns -1 so the
+         * caller (cmailctl) reports the failure instead of a misleading
+         * success (G-6 symmetry). */
         log_msg(LOG_ERROR, "greylist: cannot lock %s, clear refused", p.lock);
-        return;
+        return -1;
     }
     unlink(p.tbl);
     gl_unlock(lfd);
+    return 0;
 }
 
 /* malloc'd human-readable listing (cmailctl greylist list) */

@@ -339,7 +339,9 @@ int  greylist_check(const Config *cfg, const char *peer_ip,
  * refuses the override (cmailctl must report the failure) */
 int  greylist_allow(const Config *cfg, const char *ip,
                     const char *sender, const char *rcpt);
-void greylist_clear(const Config *cfg);
+/* greylist_clear returns int: 0 ok, -1 when the table lock cannot be taken
+ * (caller must report the refusal, not a misleading success) */
+int  greylist_clear(const Config *cfg);
 void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 
 #endif /* CMAIL_COMMON_H */

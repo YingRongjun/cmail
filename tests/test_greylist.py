@@ -9,6 +9,7 @@ Self-contained instance on 127.0.0.1 (TLS 1465/1995/1993).
 import base64
 import json
 import os
+import socket
 import ssl
 import subprocess
 import sys
@@ -22,6 +23,19 @@ PIDFILE = os.path.join(WDIR, "pid")
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
+
+# pre-flight: if something ALREADY listens on the test port, this run would
+# talk to a stray daemon (wrong binary/data) — refuse instead of failing
+# mysteriously. Standard way to run: tests/run_gl_isolated.sh
+_probe = socket.socket()
+try:
+    _probe.connect(("127.0.0.1", 1465))
+    _probe.close()
+    print("FATAL: something already listens on 127.0.0.1:1465 (stray test "
+          "daemon?). Run tests/run_gl_isolated.sh")
+    sys.exit(2)
+except OSError:
+    _probe.close()
 
 passed = failed = 0
 
@@ -230,6 +244,15 @@ try:
     check("cmailctl greylist allow writes whitelist entry",
           "manual@trusted.example" in tbl and "10.20.30.0" in tbl,
           tbl[:120])
+
+    # 8b. clear with an untakeable lock refuses (does NOT report success)
+    os.chmod(os.path.join(WDIR, "data/greylist.lock"), 0o000)
+    r = sh("%s -c config.json greylist clear" % os.path.join(CMAIL, "cmailctl"))
+    os.chmod(os.path.join(WDIR, "data/greylist.lock"), 0o600)
+    check("G-5/G-6: clear with unavailable lock reports failure",
+          r.returncode == 1 and "NOT cleared" in (r.stderr + r.stdout),
+          "rc=%d out=%s" % (r.returncode, (r.stderr + r.stdout)[-80:]))
+    check("G-5: table survived the refused clear", os.path.exists(GLTBL))
 
     # 9. config greylist=0 bypasses
     try:
