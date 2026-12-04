@@ -1,0 +1,68 @@
+{{define "layout"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - cmail 管理台</title>
+<style>
+  :root { --ok:#1a7f37; --bad:#c0392b; --bg:#f6f8fa; --line:#d0d7de; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Microsoft YaHei", sans-serif; background:var(--bg); color:#1f2328; }
+  nav { background:#24292f; color:#fff; padding:0 16px; display:flex; align-items:center; gap:4px; height:46px; }
+  nav .brand { font-weight:600; margin-right:16px; }
+  nav a { color:#c9d1d9; text-decoration:none; padding:6px 12px; border-radius:6px; }
+  nav a:hover { background:#32383f; }
+  nav a.on { background:#0969da; color:#fff; }
+  nav .right { margin-left:auto; font-size:13px; }
+  .wrap { max-width: 960px; margin: 20px auto; padding: 0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:16px 20px; margin-bottom:16px; }
+  h2 { margin:4px 0 12px; font-size:18px; }
+  table { border-collapse: collapse; width:100%; }
+  th, td { border-bottom:1px solid var(--line); padding:7px 10px; text-align:left; font-size:14px; }
+  th { background:var(--bg); }
+  label { display:block; font-size:13px; color:#57606a; margin:10px 0 3px; }
+  input[type=text], input[type=password], input[type=number], select {
+      width:100%; max-width:420px; padding:6px 8px; border:1px solid var(--line);
+      border-radius:6px; font-size:14px; }
+  button { background:#0969da; color:#fff; border:0; padding:7px 16px; border-radius:6px;
+      font-size:14px; cursor:pointer; margin-top:10px; }
+  button.gray { background:#57606a; }
+  button.red { background:var(--bad); }
+  button.small { padding:3px 10px; margin:0; font-size:13px; }
+  .flash { max-width:928px; margin:12px auto 0; padding:10px 16px; border-radius:8px; font-size:14px; }
+  .flash.ok { background:#dafbe1; color:var(--ok); border:1px solid #aceebb; }
+  .flash.bad { background:#ffebe9; color:var(--bad); border:1px solid #ffbeb2; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:12px; font-size:13px; }
+  .badge.on { background:#dafbe1; color:var(--ok); }
+  .badge.off { background:#ffebe9; color:var(--bad); }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size:12px; white-space:pre-wrap;
+      background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:10px; max-height:340px; overflow:auto; }
+  .muted { color:#57606a; font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .logoutbtn { background:none; color:#c9d1d9; border:1px solid #444c56;
+      padding:2px 10px; border-radius:6px; font-size:13px; margin:0; cursor:pointer; }
+  .logoutbtn:hover { background:#32383f; }
+</style>
+</head>
+<body>
+<nav>
+  <span class="brand">cmail 管理台</span>
+  <a href="/config" {{if eq .Active "config"}}class="on"{{end}}>配置参数</a>
+  <a href="/users"  {{if eq .Active "users"}}class="on"{{end}}>用户管理</a>
+  <a href="/diag"   {{if eq .Active "diag"}}class="on"{{end}}>诊断</a>
+  <span class="right">服务状态:
+    {{if eq .Status "active"}}<span class="badge on">运行中</span>
+    {{else if eq .Status "inactive"}}<span class="badge off">已停止</span>
+    {{else if eq .Status "failed"}}<span class="badge off">失败</span>
+    {{else}}<span class="badge off">{{.Status}}</span>{{end}}
+    <form method="post" action="/logout" style="display:inline;margin-left:8px">{{.CSRF}}<button class="logoutbtn" type="submit">退出</button></form>
+  </span>
+</nav>
+{{if .Msg}}<div class="flash ok">{{.Msg}}</div>{{end}}
+{{if .FlashErr}}<div class="flash bad">{{.FlashErr}}</div>{{end}}
+<div class="wrap">
+{{template "content" .}}
+</div>
+</body>
+</html>{{end}}

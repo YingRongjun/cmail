@@ -1,0 +1,17 @@
+{
+    "hostname":      "rj103",
+    "domain":        "cmail.local",
+    "data_dir":      "./data",
+    "users_file":    "./data/users.txt",
+    "listen_addr":   "0.0.0.0",
+    "smtp_port":     0,
+    "pop3_port":     0,
+    "imap_port":     0,
+    "max_mail_size": 10485760,
+    "verbose":       1,
+    "tls_cert":      "./certs/server.crt",
+    "tls_key":       "./certs/server.key",
+    "smtps_port":    465,
+    "pop3s_port":    995,
+    "imaps_port":    993
+}

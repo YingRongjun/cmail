@@ -1,0 +1,48 @@
+{{define "content"}}
+<div class="card">
+  <h2>用户列表</h2>
+  {{if .Users}}
+  <table>
+    <tr><th>用户名</th><th>邮箱目录</th><th style="width:90px">操作</th></tr>
+    {{range .Users}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{if .MailboxOK}}<span class="badge on">已创建</span>{{else}}<span class="badge off">未创建(首次登录时自动创建)</span>{{end}}</td>
+      <td>
+        <form method="post" action="/users/del" onsubmit="return confirm('删除用户 {{.Name}} ?')">
+          {{$.CSRF}}<input type="hidden" name="name" value="{{.Name}}">
+          <button class="small red">删除</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="muted">还没有用户。</p>{{end}}
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>添加用户</h2>
+    <form method="post" action="/users/add">
+      {{.CSRF}}
+      <label>用户名(小写字母/数字开头,可含 . _ -)</label>
+      <input type="text" name="name" required>
+      <label>密码</label>
+      <input type="password" name="password" required>
+      <button type="submit">创建</button>
+    </form>
+    <p class="muted">用户名会自动转为小写(与登录行为一致)。</p>
+  </div>
+  <div class="card">
+    <h2>修改密码</h2>
+    <form method="post" action="/users/passwd">
+      {{.CSRF}}
+      <label>用户名</label>
+      <input type="text" name="name" required>
+      <label>新密码</label>
+      <input type="password" name="password" required>
+      <button type="submit" class="gray">更新</button>
+    </form>
+  </div>
+</div>
+{{end}}

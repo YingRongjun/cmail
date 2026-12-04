@@ -1,0 +1,48 @@
+{{define "login"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 - cmail 管理台</title>
+<style>
+  :root { --ok:#1a7f37; --bad:#c0392b; --bg:#f6f8fa; --line:#d0d7de; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Microsoft YaHei", sans-serif;
+      background:var(--bg); color:#1f2328; display:flex; align-items:center;
+      justify-content:center; min-height:100vh; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px;
+      padding:28px 30px; width:340px; }
+  h1 { font-size:19px; margin:0 0 16px; }
+  label { display:block; font-size:13px; color:#57606a; margin:12px 0 4px; }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line);
+      border-radius:6px; font-size:14px; }
+  button { width:100%; background:#0969da; color:#fff; border:0; padding:9px 0;
+      border-radius:6px; font-size:14px; cursor:pointer; margin-top:18px; }
+  .bad { background:#ffebe9; color:var(--bad); border:1px solid #ffbeb2;
+      padding:8px 12px; border-radius:6px; font-size:13px; margin-bottom:10px; }
+  .muted { color:#57606a; font-size:12px; margin-top:14px; line-height:1.6; }
+  code { background:var(--bg); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>cmail 管理台</h1>
+  {{if .Err}}<div class="bad">{{.Err}}</div>{{end}}
+  {{if not .Configured}}
+  <div class="bad">尚未设置登录凭据。请先在服务器上运行:<br>
+    <code>./cmailctl -c config.json webadmin</code><br>
+    该命令会生成随机用户名和密码(仅显示一次)。</div>
+  {{end}}
+  <form method="post" action="/login/post">
+    {{.CSRF}}
+    <label>用户名</label>
+    <input type="text" name="username" autofocus required>
+    <label>密码</label>
+    <input type="password" name="password" required>
+    <button type="submit">登录</button>
+  </form>
+  <p class="muted">凭据由 <code>cmailctl webadmin</code> 生成;密码只以
+    SHA-256(加盐)保存在 config.json 中。</p>
+</div>
+</body>
+</html>{{end}}

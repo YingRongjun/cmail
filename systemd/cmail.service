@@ -1,0 +1,22 @@
+[Unit]
+Description=cmail mail server (SMTP/POP3/IMAP over TLS)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/cmail
+ExecStart=%h/cmail/cmaild -c %h/cmail/config.json
+Restart=on-failure
+RestartSec=2
+# C-7 resource guards: fork-per-connection means a connection flood forks
+# processes — cap tasks so the worst case is a slowed server, not a dead box
+TasksMax=64
+MemoryMax=512M
+LimitNOFILE=256
+# Binding the standard TLS ports (465/995/993) as a non-root user works via
+# the file capability cap_net_bind_service=ep on the cmaild binary.
+# systemd user units cannot grant capabilities themselves; re-apply the xattr
+# after every rebuild with: scripts/grant_bind.sh
+
+[Install]
+WantedBy=default.target

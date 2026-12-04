@@ -1,0 +1,11 @@
+{{define "content"}}
+<div class="card">
+  <h2>cmailctl selftest</h2>
+  <div class="mono">{{.Selftest}}</div>
+  <p class="muted">等价于命令行 <code>cmailctl -c config.json selftest</code>。</p>
+</div>
+<div class="card">
+  <h2>服务日志(journalctl --user -u cmail,最近 60 行)</h2>
+  <div class="mono">{{.Journal}}</div>
+</div>
+{{end}}

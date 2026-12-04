@@ -1,0 +1,201 @@
+/* config.c - JSON configuration file, parsed and serialized with cJSON
+ * (third_party/cjson, MIT license, see that directory).
+ *
+ * Schema (all keys optional; missing keys keep the built-in defaults):
+ * {
+ *   "hostname":        "rj103",
+ *   "domain":          "cmail.local",
+ *   "data_dir":        "./data",
+ *   "users_file":      "./data/users.txt",
+ *   "listen_addr":     "0.0.0.0",
+ *   "smtp_port":       0,              MX reception port (25, STARTTLS); 0 = closed
+ *   "pop3_port":       0,              plaintext client ports are forbidden (0 only)
+ *   "imap_port":       0,
+ *   "smtps_port":      465,
+ *   "pop3s_port":      995,
+ *   "imaps_port":      993,
+ *   "tls_cert":        "./certs/server.crt",
+ *   "tls_key":         "./certs/server.key",
+ *   "max_mail_size":   10485760,
+ *   "verbose":         1,
+ *   "auth_fail_max":   10,            failed logins per window before a block
+ *   "auth_fail_window": 600,          seconds (0/0 disables the throttle)
+ *   "web_session_ttl": 28800,         web login lifetime, seconds
+ *   "max_conn_per_ip": 8,             concurrent connections from one address
+ *   "max_conns_total": 64,            whole-daemon connection cap
+ *   "dkim_selector":   "mail",        DKIM selector (dns/txt publishing)
+ *   "dkim_key":        "./certs/dkim.key",  missing key -> outbound unsigned
+ *   "web_admin_user":  "",            set by `cmailctl webadmin`
+ *   "web_admin_salt":  "",
+ *   "web_admin_sha256": ""
+ * }
+ */
+#include "common.h"
+#include "cJSON.h"
+#include <sys/file.h>
+
+void config_defaults(Config *cfg)
+{
+    memset(cfg, 0, sizeof *cfg);
+    if (gethostname(cfg->hostname, sizeof cfg->hostname - 1) != 0)
+        snprintf(cfg->hostname, sizeof cfg->hostname, "cmail");
+    snprintf(cfg->domain,      sizeof cfg->domain,      "cmail.local");
+    snprintf(cfg->data_dir,    sizeof cfg->data_dir,    "./data");
+    snprintf(cfg->users_file,  sizeof cfg->users_file,  "./data/users.txt");
+    snprintf(cfg->listen_addr, sizeof cfg->listen_addr, "0.0.0.0");
+    /* plaintext ports are forbidden: default 0, and main() refuses to run
+     * when a non-zero plaintext port is configured */
+    cfg->smtp_port      = 0;
+    cfg->pop3_port      = 0;
+    cfg->imap_port      = 0;
+    cfg->max_mail_size  = 10485760; /* 10 MiB */
+    cfg->verbose        = 1;
+    snprintf(cfg->tls_cert, sizeof cfg->tls_cert, "./certs/server.crt");
+    snprintf(cfg->tls_key,  sizeof cfg->tls_key,  "./certs/server.key");
+    cfg->smtps_port     = 465; /* standard implicit-TLS ports */
+    cfg->pop3s_port     = 995;
+    cfg->imaps_port     = 993;
+    cfg->auth_fail_max    = 10;    /* failed logins per window before a block */
+    cfg->auth_fail_window = 600;   /* seconds */
+    cfg->web_session_ttl  = 28800; /* web login lifetime, seconds (8 h) */
+    cfg->max_conn_per_ip  = 8;     /* concurrent connections from one address */
+    cfg->max_conns_total  = 64;    /* whole-daemon cap (aligns systemd TasksMax) */
+    snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
+    snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
+}
+
+static void cfg_str(char *dst, size_t cap, const cJSON *root, const char *key)
+{
+    const cJSON *it = cJSON_GetObjectItem(root, key);
+    if (it && cJSON_IsString(it) && it->valuestring)
+        snprintf(dst, cap, "%s", it->valuestring);
+}
+
+static void cfg_int(int *dst, const cJSON *root, const char *key)
+{
+    const cJSON *it = cJSON_GetObjectItem(root, key);
+    if (it && cJSON_IsNumber(it))
+        *dst = (int)it->valuedouble;
+}
+
+static void cfg_long(long *dst, const cJSON *root, const char *key)
+{
+    const cJSON *it = cJSON_GetObjectItem(root, key);
+    if (it && cJSON_IsNumber(it))
+        *dst = (long)it->valuedouble;
+}
+
+int config_load(const char *path, Config *cfg)
+{
+    size_t len = 0;
+    char *content = file_read_all(path, &len);
+    if (!content)
+        return -1;
+    cJSON *root = cJSON_Parse(content);
+    if (!root) {
+        log_msg(LOG_ERROR, "config: invalid JSON in %s", path);
+        free(content);
+        return -2;
+    }
+    cfg_str(cfg->hostname,     sizeof cfg->hostname,     root, "hostname");
+    cfg_str(cfg->domain,       sizeof cfg->domain,       root, "domain");
+    cfg_str(cfg->data_dir,     sizeof cfg->data_dir,     root, "data_dir");
+    cfg_str(cfg->users_file,   sizeof cfg->users_file,   root, "users_file");
+    cfg_str(cfg->listen_addr,  sizeof cfg->listen_addr,  root, "listen_addr");
+    cfg_int(&cfg->smtp_port,     root, "smtp_port");
+    cfg_int(&cfg->pop3_port,     root, "pop3_port");
+    cfg_int(&cfg->imap_port,     root, "imap_port");
+    cfg_long(&cfg->max_mail_size, root, "max_mail_size");
+    cfg_int(&cfg->verbose,       root, "verbose");
+    cfg_str(cfg->tls_cert,     sizeof cfg->tls_cert,     root, "tls_cert");
+    cfg_str(cfg->tls_key,      sizeof cfg->tls_key,      root, "tls_key");
+    cfg_int(&cfg->smtps_port,    root, "smtps_port");
+    cfg_int(&cfg->pop3s_port,    root, "pop3s_port");
+    cfg_int(&cfg->imaps_port,    root, "imaps_port");
+    cfg_str(cfg->web_admin_user,  sizeof cfg->web_admin_user,  root, "web_admin_user");
+    cfg_str(cfg->web_admin_salt,  sizeof cfg->web_admin_salt,  root, "web_admin_salt");
+    cfg_str(cfg->web_admin_sha256, sizeof cfg->web_admin_sha256, root, "web_admin_sha256");
+    cfg_int(&cfg->auth_fail_max,     root, "auth_fail_max");
+    cfg_int(&cfg->auth_fail_window,  root, "auth_fail_window");
+    cfg_int(&cfg->web_session_ttl,   root, "web_session_ttl");
+    cfg_int(&cfg->max_conn_per_ip,   root, "max_conn_per_ip");
+    cfg_int(&cfg->max_conns_total,   root, "max_conns_total");
+    cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
+    cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
+    cJSON_Delete(root);
+    free(content);
+    return 0;
+}
+
+int config_lock(const char *path)
+{
+    char lock[600];
+    snprintf(lock, sizeof lock, "%s.lock", path);
+    int fd = open(lock, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        /* a fresh installation: the config's directory may not exist yet */
+        char dir[600];
+        snprintf(dir, sizeof dir, "%s", path);
+        char *slash = strrchr(dir, '/');
+        if (slash) {
+            *slash = 0;
+            mkdir_p(dir);
+        }
+        fd = open(lock, O_CREAT | O_RDWR, 0600);
+        if (fd < 0)
+            return -1;
+    }
+    /* flock(2), not fcntl locks: the web UI (Go) takes the same lock with
+     * syscall.Flock, and the two lock families are independent on Linux */
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void config_unlock(int fd)
+{
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+int config_write(const char *path, const Config *cfg)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root)
+        return -1;
+    cJSON_AddStringToObject(root, "hostname",     cfg->hostname);
+    cJSON_AddStringToObject(root, "domain",       cfg->domain);
+    cJSON_AddStringToObject(root, "data_dir",     cfg->data_dir);
+    cJSON_AddStringToObject(root, "users_file",   cfg->users_file);
+    cJSON_AddStringToObject(root, "listen_addr",  cfg->listen_addr);
+    cJSON_AddNumberToObject(root, "smtp_port",    (double)cfg->smtp_port);
+    cJSON_AddNumberToObject(root, "pop3_port",    (double)cfg->pop3_port);
+    cJSON_AddNumberToObject(root, "imap_port",    (double)cfg->imap_port);
+    cJSON_AddNumberToObject(root, "max_mail_size", (double)cfg->max_mail_size);
+    cJSON_AddNumberToObject(root, "verbose",      (double)cfg->verbose);
+    cJSON_AddStringToObject(root, "tls_cert",     cfg->tls_cert);
+    cJSON_AddStringToObject(root, "tls_key",      cfg->tls_key);
+    cJSON_AddNumberToObject(root, "smtps_port",   (double)cfg->smtps_port);
+    cJSON_AddNumberToObject(root, "pop3s_port",   (double)cfg->pop3s_port);
+    cJSON_AddNumberToObject(root, "imaps_port",   (double)cfg->imaps_port);
+    cJSON_AddStringToObject(root, "web_admin_user",  cfg->web_admin_user);
+    cJSON_AddStringToObject(root, "web_admin_salt",  cfg->web_admin_salt);
+    cJSON_AddStringToObject(root, "web_admin_sha256", cfg->web_admin_sha256);
+    cJSON_AddNumberToObject(root, "auth_fail_max",    (double)cfg->auth_fail_max);
+    cJSON_AddNumberToObject(root, "auth_fail_window", (double)cfg->auth_fail_window);
+    cJSON_AddNumberToObject(root, "web_session_ttl",  (double)cfg->web_session_ttl);
+    cJSON_AddNumberToObject(root, "max_conn_per_ip",  (double)cfg->max_conn_per_ip);
+    cJSON_AddNumberToObject(root, "max_conns_total",  (double)cfg->max_conns_total);
+    cJSON_AddStringToObject(root, "dkim_selector",    cfg->dkim_selector);
+    cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
+
+    char *s = cJSON_Print(root); /* pretty-printed, malloc'd */
+    int rc = s ? file_write_atomic(path, s, strlen(s)) : -1;
+    free(s);
+    cJSON_Delete(root);
+    return rc;
+}

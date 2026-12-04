@@ -1,0 +1,98 @@
+{{define "content"}}
+<div class="card">
+  <h2>服务控制</h2>
+  <div class="row">
+    <form method="post" action="/service">{{.CSRF}}<button name="action" value="start">启动</button></form>
+    <form method="post" action="/service">{{.CSRF}}<button name="action" value="stop" class="gray">停止</button></form>
+    <form method="post" action="/service">{{.CSRF}}<button name="action" value="restart" class="gray">重启</button></form>
+    <span class="muted">当前状态:{{.Status}}</span>
+  </div>
+  <p class="muted">端口连通性:
+    {{range .Ports}}
+      <span class="badge {{if .Open}}on{{else}}off{{end}}">{{.Name}} :{{.Port}} {{if .Open}}开放{{else}}关闭{{end}}</span>
+    {{end}}
+  </p>
+  <p class="muted">修改参数保存后,需点击「重启」才会生效(守护进程只在启动时读取 config.json)。</p>
+</div>
+
+<div class="card">
+  <h2>守护进程参数(config.json)</h2>
+  {{if .CfgMissing}}<p class="flash bad" style="margin:0 0 10px">config.json 不存在,下面是内置默认值,保存后将在服务目录创建该文件。</p>{{end}}
+  {{if .CfgErr}}<p class="flash bad" style="margin:0 0 10px">config.json 解析失败:{{.CfgErr}}(下面是内置默认值,保存可修复该文件)</p>{{end}}
+  <form method="post" action="/config/save">
+    {{.CSRF}}
+    <div class="grid">
+      <div>
+        <label>hostname — 主机名(问候语 / Received 头)</label>
+        <input type="text" name="hostname" value="{{.Cfg.Hostname}}">
+        <label>domain — 本邮件域</label>
+        <input type="text" name="domain" value="{{.Cfg.Domain}}">
+        <label>listen_addr — 监听地址(IP)</label>
+        <input type="text" name="listen_addr" value="{{.Cfg.ListenAddr}}">
+        <label>verbose — 日志级别(1=调试 0=信息)</label>
+        <select name="verbose">
+          <option value="1" {{if eq .Cfg.Verbose 1}}selected{{end}}>1(调试)</option>
+          <option value="0" {{if eq .Cfg.Verbose 0}}selected{{end}}>0(信息)</option>
+        </select>
+      </div>
+      <div>
+        <label>smtp_port — MX 收信端口(标准 25,服务器间投递,0=关闭)</label>
+        <input type="number" name="smtp_port" value="{{.Cfg.SMTPPort}}">
+        <label>smtps_port — SMTP over TLS(标准 465)</label>
+        <input type="number" name="smtps_port" value="{{.Cfg.SMTPSPort}}">
+        <label>pop3s_port — POP3 over TLS(标准 995)</label>
+        <input type="number" name="pop3s_port" value="{{.Cfg.POP3SPort}}">
+        <label>imaps_port — IMAP over TLS(标准 993)</label>
+        <input type="number" name="imaps_port" value="{{.Cfg.IMAPSPort}}">
+        <label>max_mail_size — 单封邮件上限(字节)</label>
+        <input type="number" name="max_mail_size" value="{{.Cfg.MaxMailSize}}">
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label>data_dir — 存储根目录(相对服务目录或绝对路径)</label>
+        <input type="text" name="data_dir" value="{{.Cfg.DataDir}}">
+      </div>
+      <div>
+        <label>users_file — 用户数据库路径</label>
+        <input type="text" name="users_file" value="{{.Cfg.UsersFile}}">
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label>tls_cert — 证书路径(PEM)</label>
+        <input type="text" name="tls_cert" value="{{.Cfg.TLSCert}}">
+      </div>
+      <div>
+        <label>tls_key — 私钥路径(PEM)</label>
+        <input type="text" name="tls_key" value="{{.Cfg.TLSKey}}">
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label>auth_fail_max — 认证失败限速:窗口内允许的失败次数(0=关闭)</label>
+        <input type="number" name="auth_fail_max" value="{{.Cfg.AuthFailMax}}">
+      </div>
+      <div>
+        <label>auth_fail_window — 统计窗口(秒)</label>
+        <input type="number" name="auth_fail_window" value="{{.Cfg.AuthFailWindow}}">
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <label>web_session_ttl — 管理台登录有效期(秒,服务端强制)</label>
+        <input type="number" name="web_session_ttl" value="{{.Cfg.WebSessionTTL}}">
+      </div>
+      <div>
+        <label>max_conn_per_ip — 单 IP 并发连接上限(防洪)</label>
+        <input type="number" name="max_conn_per_ip" value="{{.Cfg.MaxConnPerIP}}">
+        <label>max_conns_total — 守护进程并发连接总上限</label>
+        <input type="number" name="max_conns_total" value="{{.Cfg.MaxConnsTotal}}">
+      </div>
+    </div>
+    <p class="muted">认证失败限速按来源地址计数,POP3/IMAP 与管理台登录共用同一组阈值;达上限后该地址的登录在窗口结束前一律拒绝(成功登录不会清零计数)。</p>
+    <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
+    <button type="submit">保存配置</button>
+  </form>
+</div>
+{{end}}

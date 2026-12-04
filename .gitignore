@@ -1,0 +1,26 @@
+# ---- build outputs（构建在 rj103 上进行，防御性排除）----
+cmaild
+cmailctl
+cmailweb
+*.o
+*.a
+*.log
+
+# ---- runtime data & secrets（实际运行数据与密钥都在 rj103 上）----
+data/
+certs/
+*.key
+*.crt
+*.pem
+authfail.tsv
+cmail-uidlist
+cmail-keywords
+
+# ---- tool workspace ----
+.workbuddy/
+
+# ---- editor / OS noise ----
+*.swp
+*~
+.DS_Store
+Thumbs.db
