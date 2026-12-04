@@ -91,6 +91,13 @@ type Config struct {
 	// greylisting for inbound MX traffic (strict tuple mode); opt-in —
 	// enable explicitly in production config
 	Greylist int `json:"greylist"`
+	// external spam-classification API (e.g. Laya); opt-in — empty url
+	// disables, mail is delivered to INBOX on any API failure (fail open)
+	SpamFilter      int    `json:"spam_filter"`
+	SpamApiUrl      string `json:"spam_api_url"`
+	SpamApiKey      string `json:"spam_api_key"`
+	SpamApiModel    string `json:"spam_api_model"`
+	SpamApiTimeout  int    `json:"spam_api_timeout"`
 }
 
 func defaultConfig() Config {
@@ -122,6 +129,9 @@ func defaultConfig() Config {
 		DkimSelector:   "mail",
 		DkimKey:        "./certs/dkim.key",
 		Greylist:       0, // opt-in (G-4)
+		SpamFilter:     0, // opt-in (G-4)
+		SpamApiModel:   "laya",
+		SpamApiTimeout: 5,
 	}
 }
 
@@ -244,6 +254,20 @@ func validateConfig(cfg Config) []string {
 	}
 	if cfg.MaxConnsTotal < 1 || cfg.MaxConnsTotal > 64 {
 		probs = append(probs, "max_conns_total 必须在 1-64 之间(守护进程表容量)")
+	}
+	if cfg.Greylist != 0 && cfg.Greylist != 1 {
+		probs = append(probs, "greylist 只能是 0 或 1")
+	}
+	if cfg.SpamFilter != 0 && cfg.SpamFilter != 1 {
+		probs = append(probs, "spam_filter 只能是 0 或 1")
+	}
+	if cfg.SpamFilter == 1 && cfg.SpamApiUrl != "" &&
+	   !strings.HasPrefix(cfg.SpamApiUrl, "http://") &&
+	   !strings.HasPrefix(cfg.SpamApiUrl, "https://") {
+		probs = append(probs, "spam_api_url 必须以 http:// 或 https:// 开头")
+	}
+	if cfg.SpamApiTimeout < 1 || cfg.SpamApiTimeout > 60 {
+		probs = append(probs, "spam_api_timeout 必须在 1-60 秒之间")
 	}
 	if cfg.MaxConnsTotal < cfg.MaxConnPerIP {
 		probs = append(probs, "max_conns_total 不能小于 max_conn_per_ip")
@@ -875,6 +899,12 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setIntChecked("max_conn_per_ip", &cfg.MaxConnPerIP)
 	setIntChecked("max_conns_total", &cfg.MaxConnsTotal)
 	setIntChecked("smtp_port", &cfg.SMTPPort) // MX reception port (25), see below
+	setIntChecked("greylist", &cfg.Greylist)
+	setIntChecked("spam_filter", &cfg.SpamFilter)
+	setIntChecked("spam_api_timeout", &cfg.SpamApiTimeout)
+	setStr("spam_api_url", &cfg.SpamApiUrl)
+	setStr("spam_api_key", &cfg.SpamApiKey)
+	setStr("spam_api_model", &cfg.SpamApiModel)
 	// plaintext client ports are not accepted from the form and are forced
 	// to 0, whatever a crafted request may contain
 	cfg.POP3Port = 0

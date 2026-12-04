@@ -336,7 +336,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             if (!ln) {
                 write_str(fd, "451 4.3.0 Out of memory\r\n");
                 smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
-            had_mail = 0;
+                had_mail = 0;
                 continue;
             }
             for (;;) {
@@ -367,7 +367,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             if (failed == 1) {
                 write_str(fd, "552 5.3.4 Message size exceeds fixed maximum\r\n");
                 smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);
-            had_mail = 0;
+                had_mail = 0;
                 next = 0;
                 buf_free(&msg);
                 continue;
@@ -377,6 +377,28 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             rfc5322_date(time(NULL), date, sizeof date);
             char qid[64];
             snprintf(qid, sizeof qid, "%ld.%d", (long)time(NULL), (int)getpid());
+
+            /* external spam classifier (review: decision-model hook) —
+             * MX-inbound mail only, once per message, fail-open to INBOX.
+             * decision: 0 clean → INBOX · 1 junk / 2 spam → Junk folder
+             * (delivered, never rejected) */
+            log_msg(LOG_DEBUG,
+                    "smtp: spam hook entry (authed=%d filter=%d "
+                    "url='%.80s' nrcpt=%d next=%d)",
+                    authed, cfg->spam_filter, cfg->spam_api_url, nrcpt, next);
+            int spam_dec = -1;
+            double spam_score = 0;
+            if (!authed && cfg->spam_filter && cfg->spam_api_url[0] &&
+                nrcpt > 0 &&
+                spam_classify(cfg, msg.d, msg.len, &spam_dec,
+                              &spam_score) == 0) {
+                log_msg(LOG_INFO, "smtp: spam filter decision %d (score %.2f)",
+                        spam_dec, spam_score);
+            } else {
+                spam_dec = -1;               /* off / failed: deliver as-is */
+            }
+            const char *spam_flag = spam_dec == 2 ? "YES" : "NO";
+            const char *junkfolder = SPAM_FOLDER;
 
             int ok = 1;
             for (int i = 0; i < nrcpt && ok; i++) {
@@ -392,20 +414,28 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                             nrcpt == 1 ? ">\r\n" : "",
                             date);
                 buf_appendf(&fin, "Return-Path: <%.500s>\r\n", mailfrom);
+                if (spam_dec >= 0)
+                    buf_appendf(&fin,
+                                "X-Spam-Flag: %s\r\nX-Spam-Score: %.2f\r\n",
+                                spam_flag, spam_score);
                 buf_appendf(&fin, "Delivered-To: %.500s@%.250s\r\n",
                             rcpts[i], cfg->domain);
                 buf_append(&fin, msg.d, msg.len);
 
                 char md[1100];
-                if (maildir_folder_path(cfg, rcpts[i], "", md, sizeof md) < 0 ||
+                const char *folder = (spam_dec == 1 || spam_dec == 2)
+                                     ? junkfolder : "";
+                if (maildir_folder_path(cfg, rcpts[i], folder, md, sizeof md) < 0 ||
                     maildir_deliver(md, fin.d, fin.len, 0, 0, cfg->hostname,
                                     NULL, 0) < 0) {
                     ok = 0;
                 }
                 buf_free(&fin);
                 if (ok)
-                    log_msg(LOG_INFO, "smtp: delivered id=%s to %s (%zu bytes)",
-                            qid, rcpts[i], msg.len);
+                    log_msg(LOG_INFO, "smtp: delivered id=%s to %s%s (%zu bytes)",
+                            qid, rcpts[i],
+                            spam_dec == 1 || spam_dec == 2 ? " [junk]" : "",
+                            msg.len);
             }
             /* external recipients: enqueue for direct-to-MX delivery */
             int qfail = 0;

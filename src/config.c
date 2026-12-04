@@ -27,6 +27,11 @@
  *   "dkim_key":        "./certs/dkim.key",  missing key -> outbound unsigned
  *   "greylist":        0,             greylist inbound MX mail (1 = on;
  *                                     off by default, enable explicitly)
+ *   "spam_filter":     0,             external spam classifier (opt-in)
+ *   "spam_api_url":    "",            e.g. http://127.0.0.1:8000/v1/chat/completions
+ *   "spam_api_key":    "",            bearer token, if the API needs one
+ *   "spam_api_model":  "laya",        model id at the API
+ *   "spam_api_timeout": 5,            seconds; failures deliver to INBOX
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
  *   "web_admin_salt":  "",
  *   "web_admin_sha256": ""
@@ -68,6 +73,12 @@ void config_defaults(Config *cfg)
      * `make test` and the deploy self-check, which run default configs
      * with unauthenticated SMTP clients that would hit the 450 */
     cfg->greylist       = 0;
+    /* spam classifier: opt-in, empty url disables (mail never rejected) */
+    cfg->spam_filter    = 0;
+    cfg->spam_api_url[0]    = 0;
+    cfg->spam_api_key[0]    = 0;
+    snprintf(cfg->spam_api_model, sizeof cfg->spam_api_model, "laya");
+    cfg->spam_api_timeout = 5;
 }
 
 static void cfg_str(char *dst, size_t cap, const cJSON *root, const char *key)
@@ -129,6 +140,11 @@ int config_load(const char *path, Config *cfg)
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
     cfg_int(&cfg->greylist,      root, "greylist");
+    cfg_int(&cfg->spam_filter,     root, "spam_filter");
+    cfg_str(cfg->spam_api_url,   sizeof cfg->spam_api_url,   root, "spam_api_url");
+    cfg_str(cfg->spam_api_key,   sizeof cfg->spam_api_key,   root, "spam_api_key");
+    cfg_str(cfg->spam_api_model, sizeof cfg->spam_api_model, root, "spam_api_model");
+    cfg_int(&cfg->spam_api_timeout, root, "spam_api_timeout");
     cJSON_Delete(root);
     free(content);
     return 0;
@@ -200,6 +216,11 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddStringToObject(root, "dkim_selector",    cfg->dkim_selector);
     cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
     cJSON_AddNumberToObject(root, "greylist",         (double)cfg->greylist);
+    cJSON_AddNumberToObject(root, "spam_filter",      (double)cfg->spam_filter);
+    cJSON_AddStringToObject(root, "spam_api_url",   cfg->spam_api_url);
+    cJSON_AddStringToObject(root, "spam_api_key",   cfg->spam_api_key);
+    cJSON_AddStringToObject(root, "spam_api_model", cfg->spam_api_model);
+    cJSON_AddNumberToObject(root, "spam_api_timeout", (double)cfg->spam_api_timeout);
 
     char *s = cJSON_Print(root); /* pretty-printed, malloc'd */
     int rc = s ? file_write_atomic(path, s, strlen(s)) : -1;

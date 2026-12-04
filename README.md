@@ -25,6 +25,7 @@
 | SMTP AUTH (LOGIN/PLAIN) | 客户端提交认证(仅 TLS 连接上提供);与 IMAP/POP3 共用 `auth_check` 与认证失败限速;登录名兼容 `user@本域` 形式(自动剥离本域后缀) |
 | 出站直投 (relay) | 认证会话可向非本域地址发信:收件域 MX 解析(自实现 UDP DNS,RFC 5321 隐式 MX 回退)→ 25 端口投递 → 机会式 STARTTLS;文件队列(`data_dir/outqueue/`)+ 指数退避重试(5 分钟起步,48 小时放弃)→ 永久失败自动生成退信(Mailer-Daemon);**未认证会话一律拒绝外域**(永不开放中继);出站邮件 DKIM 签名(rsa-sha256, relaxed/relaxed;密钥缺失时自动跳过) |
 | 灰名单 (greylisting) | 入站 MX 邮件的严格三元组灰名单（来源 IP /24 + 信封发件人 + 收件人）：未知三元组临时 450,正常 MTA 重试后自动转正白名单（IP 按 /24 匹配、重试最小间隔 5 分钟、白名单 60 天/未重试 7 天自动过期、过期条目随查询清理）；**认证会话与出站投递不受影响**;`cmailctl greylist [list\|clear\|allow <ip> <sender> <rcpt>]` 管理,config `greylist: 0` 可整体关闭 |
+| 垃圾分类外挂 (决策模型) | DATA 接收后调用外部决策模型 API（如 Laya）做内容级分类：**仅支持 OpenAI 兼容接口**（/v1/chat/completions 风格；响应需携带 `{"decision": "clean\|junk\|spam", "score": 0-1}` 决策 JSON,位于 choices[0].message.content 或响应体顶层）；判定 junk/spam → 投递到垃圾邮件文件夹 + X-Spam-Flag 头（**永不拒收**）,任何失败/超时 → 投递收件箱（fail-open）；仅 MX 入站信调用,config `spam_filter: 0` 可整体关闭 |
 | 特殊文件夹 + 中文文件夹 | 每次登录自动预建 RFC 6154 特殊文件夹 `Sent/Drafts/Junk/Trash`,LIST 带 `\Sent \Drafts \Junk \Trash` 属性(现代客户端自动绑定到"已发送邮件/草稿"等);**IMAP modified UTF-7(RFC 3501 §5.1.3)完整实现**——中文等非 ASCII 文件夹名(CREATE/SELECT/APPEND/DELETE/RENAME/STATUS/LIST 通配)全链路支持,磁盘目录存 UTF-8 原名 |
 
 端口一览(**客户端端口仅 TLS;smtp 25 仅为 MX 收信开放**):

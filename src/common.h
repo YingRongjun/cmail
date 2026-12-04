@@ -83,6 +83,14 @@ typedef struct {
     char dkim_key[512];
     /* greylisting for inbound MX traffic (strict tuple mode); 0 disables */
     int  greylist;
+    /* external spam-classification API (OpenAI-compatible endpoint; an
+     * empty url disables the filter — mail is always delivered, the API
+     * can only route it to the Junk mailbox, never reject it) */
+    int  spam_filter;
+    char spam_api_url[512];
+    char spam_api_key[256];
+    char spam_api_model[128];
+    int  spam_api_timeout;             /* seconds */
 } Config;
 
 void config_defaults(Config *cfg);
@@ -343,5 +351,16 @@ int  greylist_allow(const Config *cfg, const char *ip,
  * (caller must report the refusal, not a misleading success) */
 int  greylist_clear(const Config *cfg);
 void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
+
+/* ------------------------------------------------------------------ */
+/* external spam-classification API (decision model, e.g. Laya)        */
+/* ------------------------------------------------------------------ */
+/* classify one received message via the configured API.
+ * returns 0 with *decision set: 0 clean, 1 junk, 2 spam;
+ * returns -1 when disabled/failed (caller delivers to INBOX — fail open) */
+int spam_classify(const Config *cfg, const char *msg, size_t len,
+                  int *decision, double *score);
+/* Maildir++ folder (UTF-8 name) where decision 1/2 mail is delivered */
+extern const char *const SPAM_FOLDER;
 
 #endif /* CMAIL_COMMON_H */
