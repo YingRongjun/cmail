@@ -65,3 +65,9 @@
 ## 备注（非缺陷，无需修改）
 
 - 上轮第二条备注（本地未实测）经确认不成立：实际测试在 **rj103 这台 Linux 机器上真实运行**，非模拟环境。部署环境 `test_greylist.py` 21/21、`test_relay_regress.py` 6/6、`test_dkim_verify.py` 4/4 均为实测结果。本轮审核结论为静态审读 + mutation 逻辑验证，与 rj103 实测互为印证。
+
+---
+
+## 补充实证（2026-12-04）
+
+**root 拒绝的动态验证完成**：在 rj103 上以 `sudo ./cmaild` 与 `sudo ./cmailweb` 实际运行，两个二进制均立即退出并打印预期拒绝信息（"refusing to run as root …" / "refusing to run as root — use the systemd user service"）——静态核对的 root 拒绝行为得到运行时实证，上一轮"唯一未做动态验证"事项闭环。
