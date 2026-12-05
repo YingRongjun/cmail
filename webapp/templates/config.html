@@ -119,10 +119,9 @@
     <input type="hidden" name="tab" value="model">
     <div class="grid">
       <div>
-        <label>spam_filter — 垃圾分类(决策模型外挂)</label>
         <div class="switch-row">
           <label class="switch">
-            <input type="checkbox" name="spam_switch" value="1"
+            <input type="checkbox" id="spamSwitch" name="spam_switch" value="1"
                    {{if eq .Cfg.SpamFilter 1}}checked{{end}}>
             <span class="slider"></span>
           </label>
@@ -155,7 +154,7 @@
 <div id="dnsOverlay" class="dns-overlay" style="display:none">
   <div class="dns-dialog">
     <h3>域名解析设置指南</h3>
-    <p class="muted">在你的域名服务商解析面板中，添加以下记录（值已按当前服务器配置动态生成，点击「复制」按钮复制对应值）：</p>
+    <p class="muted">在你的域名服务商解析面板中，添加以下记录（主机名、类型为固定值；记录值已按当前服务器配置动态生成，点击「复制」按钮复制对应值。「邮箱服务器公网IP地址」请填写本服务器的外网 IP）：</p>
     <table class="dns-table">
       <tr><th>主机名</th><th>类型</th><th>记录值</th><th></th></tr>
       <tr>
@@ -165,12 +164,12 @@
       </tr>
       <tr>
         <td class="nowrap">mail</td><td class="nowrap">A</td>
-        <td id="dnsAVal">检测中…</td>
+        <td><input type="text" id="dnsAVal" placeholder="<邮箱服务器公网IP地址>" style="width:100%"></td>
         <td><button type="button" class="copybtn" data-copyref="dnsAVal">复制</button></td>
       </tr>
       <tr>
         <td class="nowrap">@</td><td class="nowrap">TXT</td>
-        <td id="dnsSpfVal">检测中…</td>
+        <td><input type="text" id="dnsSpfVal" placeholder="v=spf1 mx ip4:<邮箱服务器公网IP地址> ~all" style="width:100%"></td>
         <td><button type="button" class="copybtn" data-copyref="dnsSpfVal">复制</button></td>
       </tr>
       {{if .DkimTxt}}
@@ -182,7 +181,7 @@
       {{end}}
     </table>
     <p class="muted">说明：MX 记录让其他邮件服务器找到本邮件域的收信主机；A 记录与 SPF 中的 IP
-    来自浏览器所在的公网出口（与本服务器一致）；DKIM 行仅在服务器上已生成签名密钥
+    为本服务器的外网 IP（请手动填写）；DKIM 行仅在服务器上已生成签名密钥
     （<code>cmailctl dkim</code>）时显示。MX 优先级填 10 即可。</p>
     <div class="row" style="justify-content:flex-end">
       <button type="button" class="gray" id="dnsClose">关闭</button>
@@ -214,7 +213,10 @@
     swVal.value = sw.checked ? '1' : '0';
     swText.textContent = sw.checked ? '已开启' : '已关闭';
   }
-  if (sw) sw.addEventListener('change', syncSwitch);
+  if (sw) {
+    sw.addEventListener('change', syncSwitch);
+    syncSwitch();
+  }
 
   /* ---- DNS guide dialog ---- */
   function currentDomain() {
@@ -224,8 +226,8 @@
   function copyText(text, btn) {
     var done = function () {
       var old = btn.textContent;
-      btn.textContent = '已复制';
-      setTimeout(function () { btn.textContent = old; }, 1200);
+      btn.textContent = '✓';
+      setTimeout(function () { btn.textContent = old; }, 1000);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
@@ -242,29 +244,18 @@
     try { document.execCommand('copy'); } catch (e) {}
     document.body.removeChild(ta);
   }
+  function copyRef(ref) {
+    var el = document.getElementById(ref);
+    if (!el) return '';
+    return (el.value !== undefined && el.tagName === 'INPUT') ? el.value
+         : el.textContent.replace(/（.*）/, '').trim();
+  }
   function openDnsGuide() {
     var dom = currentDomain().replace(/^@?/, '');
     var mxCell = document.getElementById('dnsMxVal');
     mxCell.textContent = 'mail.' + dom + '（优先级 10）';
     mxCell.closest('tr').querySelector('.copybtn').dataset.copy = 'mail.' + dom;
     document.getElementById('dnsOverlay').style.display = 'flex';
-    fillPublicIp();
-  }
-  function fillPublicIp() {
-    var aCell = document.getElementById('dnsAVal');
-    var spfCell = document.getElementById('dnsSpfVal');
-    var ctl = aCell.closest('tr').querySelector('.copybtn');
-    fetch('https://api.ipify.org?format=json', { timeout: 5000 })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        aCell.textContent = j.ip;
-        spfCell.textContent = 'v=spf1 mx ip4:' + j.ip + ' ~all';
-        ctl.dataset.copy = j.ip;
-      })
-      .catch(function () {
-        aCell.textContent = '（无法自动检测，请手动填写公网 IP）';
-        spfCell.textContent = 'v=spf1 mx ip4:你的公网IP ~all';
-      });
   }
   var guideBtn = document.getElementById('dnsGuideBtn');
   if (guideBtn) guideBtn.addEventListener('click', openDnsGuide);
@@ -275,10 +266,8 @@
   document.querySelectorAll('.copybtn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       if (btn.dataset.copy) copyText(btn.dataset.copy, btn);
-      else if (btn.dataset.copyref) {
-        var cell = document.getElementById(btn.dataset.copyref);
-        if (cell) copyText(cell.textContent.replace(/（.*）/, '').trim(), btn);
-      } else if (btn.dataset.copytext) copyText(btn.dataset.copytext, btn);
+      else if (btn.dataset.copyref) copyText(copyRef(btn.dataset.copyref), btn);
+      else if (btn.dataset.copytext) copyText(btn.dataset.copytext, btn);
     });
   });
 })();

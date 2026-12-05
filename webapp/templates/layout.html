@@ -59,9 +59,10 @@
       border-radius:22px; transition:background .2s; cursor:pointer; }
   .switch .slider::before { content:""; position:absolute; width:16px; height:16px;
       left:3px; top:3px; background:#fff; border-radius:50%; transition:left .2s; }
-  .switch input:checked + .slider { background:#409eff; }
+  .switch .slider { background:#f56c6c; }                /* 关: 红 */
+  .switch input:checked + .slider { background:#67c23a; } /* 开: 绿 */
   .switch input:checked + .slider::before { left:25px; }
-  .switch-label { font-size:13px; color:#c9d1d9; }
+  .switch-label { font-size:13px; color:#111; }           /* 黑色字体 */
   /* button-style radio */
   .radio-btns { display:flex; gap:8px; }
   .radio-btn { display:inline-flex; align-items:center; gap:6px; cursor:pointer;
