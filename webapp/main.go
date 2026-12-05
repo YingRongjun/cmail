@@ -11,11 +11,15 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -741,6 +745,7 @@ type Page struct {
 	Selftest   string
 	Journal    string
 	Ports      []PortState
+	DkimTxt    string // DNS TXT value for the setup guide ("" if no key)
 	User       string
 }
 
@@ -863,7 +868,7 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 	page := Page{
 		Title: "配置参数", Active: "config", Msg: msg, FlashErr: ferr,
 		Status: a.serviceStatus(), CSRF: csrfField(tok), Cfg: cfg,
-		Ports: a.portStates(cfg),
+		Ports: a.portStates(cfg), DkimTxt: dkimTxtRecord(cfg.DkimKey),
 	}
 	if err != nil {
 		page.CfgErr = err.Error()
@@ -871,6 +876,39 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 		page.CfgMissing = true
 	}
 	render(w, tmplConfig, page)
+}
+
+// dkimTxtRecord derives the DNS TXT record value ("v=DKIM1; k=rsa; p=...")
+// from the PEM private key at keyPath, for the DNS-setup guide dialog.
+// Returns "" when the key is missing or cannot be parsed.
+func dkimTxtRecord(keyPath string) string {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return ""
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		if k1, e1 := x509.ParsePKCS1PrivateKey(block.Bytes); e1 == nil {
+			key = k1
+		} else {
+			return ""
+		}
+	}
+	var pub interface{}
+	if rsaKey, ok := key.(*rsa.PrivateKey); ok {
+		pub = rsaKey.Public()
+	} else {
+		return ""
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return ""
+	}
+	return "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(der)
 }
 
 // applyConfigForm copies the submitted fields onto cfg. Fields absent from

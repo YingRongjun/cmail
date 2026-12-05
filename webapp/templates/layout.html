@@ -51,6 +51,30 @@
   .tab-btn.active { background:#1c2128; color:#e6edf3; border-color:#444c56; }
   .tab-pane { display:none; }
   .tab-pane.active { display:block; }
+  /* button-style radio */
+  .radio-btns { display:flex; gap:8px; }
+  .radio-btn { display:inline-flex; align-items:center; gap:6px; cursor:pointer;
+      border:1px solid var(--line); border-radius:6px; padding:6px 14px;
+      font-size:13px; color:#8b949e; user-select:none; }
+  .radio-btn input { accent-color:#58a6ff; margin:0; }
+  .radio-btn:has(input:checked) { background:#1c2128; color:#e6edf3;
+      border-color:#58a6ff; }
+  /* DNS guide dialog */
+  .dns-overlay { position:fixed; inset:0; background:rgba(0,0,0,.55);
+      display:flex; align-items:center; justify-content:center; z-index:100; }
+  .dns-dialog { background:var(--bg); border:1px solid var(--line); border-radius:8px;
+      padding:20px 22px; max-width:720px; width:92%; max-height:85vh; overflow:auto;
+      box-shadow:0 8px 30px rgba(0,0,0,.45); }
+  .dns-dialog h3 { margin:0 0 10px; }
+  .dns-table { width:100%; border-collapse:collapse; margin:10px 0; font-size:13px; }
+  .dns-table th, .dns-table td { border:1px solid var(--line); padding:7px 9px;
+      text-align:left; word-break:break-all; }
+  .dns-table th { background:#161b22; }
+  .dns-dkim { font-size:12px; }
+  .copybtn { background:#21262d; color:#c9d1d9; border:1px solid #444c56;
+      border-radius:6px; padding:3px 10px; font-size:12px; cursor:pointer;
+      white-space:nowrap; }
+  .copybtn:hover { background:#30363d; }
 </style>
 </head>
 <body>

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# one-shot: build a test instance with dkim key, run cmailweb, verify the
+# config page renders the 4 tabs + DNS guide + radio + copy buttons.
+set -u
+W=/tmp/cmail-web
+export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
+
+for p in $(pgrep -x cmailweb); do
+    [ "$p" != "$(systemctl --user show cmail-web -p MainPID --value 2>/dev/null)" ] \
+        && kill "$p" 2>/dev/null
+done
+P8090=$(ss -tlnp | grep ':8090' | grep -oP 'pid=\K[0-9]+' | head -1)
+[ -n "$P8090" ] && { kill "$P8090"; sleep 0.5; }
+
+rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
+python3 -c "
+import json
+cfg = json.load(open('$HOME/cmail/config.json'))
+cfg['tls_cert'] = '/nonexistent.crt'; cfg['tls_key'] = '/nonexistent.key'
+cfg['greylist'] = 1; cfg['spam_filter'] = 1
+cfg['spam_api_url'] = 'http://127.0.0.1:18081/v1/chat/completions'
+cfg['spam_api_key'] = 'testkey'; cfg['spam_api_model'] = 'laya'
+cfg['spam_api_timeout'] = 5
+cfg['dkim_key'] = '$HOME/cmail/certs/dkim.key'
+json.dump(cfg, open('config.json','w'))"
+"$HOME/cmail/cmailctl" -c config.json webadmin 2>/dev/null \
+    | sed -n 's/^username:[[:space:]]*//;s/^password:[[:space:]]*//p' > .cred
+nohup "$HOME/cmail/cmailweb" -root "$W" -addr 127.0.0.1:18090 \
+    > w.log 2>&1 < /dev/null &
+sleep 1.5
+
+python3 - <<'VERIFY'
+import http.client, ssl, re
+ctx = ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
+SCHEME = None
+jar = {}
+def pick_scheme():
+    global SCHEME
+    import socket as _s
+    for sch in ("https", "http"):
+        try:
+            c = (http.client.HTTPSConnection if sch == "https" else http.client.HTTPConnection)("127.0.0.1", 18090, timeout=3)
+            if sch == "https":
+                c = http.client.HTTPSConnection("127.0.0.1", 18090, context=ctx, timeout=3)
+            c.request("GET", "/login"); r = c.getresponse(); r.read(); c.close()
+            SCHEME = sch
+            return
+        except Exception:
+            try: c.close()
+            except Exception: pass
+    SCHEME = "http"
+pick_scheme()
+assert SCHEME, "cannot reach web"
+def req(method, path, form=None):
+    cls = http.client.HTTPSConnection if SCHEME == "https" else http.client.HTTPConnection
+    c = cls("127.0.0.1", 18090, timeout=8)
+    h = {}
+    body = None
+    if form is not None:
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+        body = urllib.parse.urlencode(form)
+    if jar:
+        h["Cookie"] = "; ".join("%s=%s" % kv for kv in jar.items())
+    c.request(method, path, body=body, headers=h)
+    r = c.getresponse()
+    data = r.read().decode(errors="replace")
+    loc = r.getheader("Location")
+    for raw in (r.msg.get_all("Set-Cookie") or []):
+        nm, _, rest = raw.partition("=")
+        val = rest.split(";", 1)[0]
+        if val and "Max-Age=0" not in raw:
+            jar.pop(nm.strip(), None)
+        else:
+            jar[nm.strip()] = val
+    c.close()
+    return r.status, data, loc
+import urllib.parse
+st, b, loc = req("GET", "/login")
+tok = re.search(r"_csrf.{1,4}value=.([0-9a-f]{20,128})", b).group(1)
+lines = open("/tmp/cmail-web/.cred").read().splitlines()
+st, b, loc = req("POST", "/login/post",
+                 {"_csrf": tok, "username": lines[0], "password": lines[1]})
+assert loc and "/config" in loc, "login failed"
+st, b, l = req("GET", "/config")
+checks = {
+    "四 tab": len(re.findall(r"data-tab=.[a-z]+", b)) == 4,
+    "DNS 按钮": "dnsGuideBtn" in b,
+    "DNS 对话框": "dnsOverlay" in b and "域名解析设置指南" in b,
+    "MX 行动态域名": "mail.cftools.space" in b,
+    "DKIM 行": "mail._domainkey" in b and "v=DKIM1" in b,
+    "radio 按钮": "radio-btn" in b and 'name="spam_filter" value="1"' in b,
+    "复制按钮": b.count("copybtn") >= 8,
+    "OpenAI 备注": "OpenAI" in b,
+    "灰名单开关": 'name="greylist"' in b,
+}
+ok = all(checks.values())
+for k, v in checks.items():
+    print(("  ok    " if v else "  FAIL  ") + k)
+print("页面渲染验证:", "PASS" if ok else "FAIL")
+VERIFY
+RC=$?
+P=$(ss -tlnp | grep ':18090' | grep -oP 'pid=\K[0-9]+' | head -1)
+[ -n "$P" ] && kill "$P"
+cd / || true; rm -rf "$W"
+echo "done RC=$RC"

@@ -37,6 +37,7 @@
         <input type="text" name="hostname" value="{{.Cfg.Hostname}}">
         <label>domain — 本邮件域</label>
         <input type="text" name="domain" value="{{.Cfg.Domain}}">
+        <button type="button" class="gray" id="dnsGuideBtn">域名解析设置指南</button>
         <label>listen_addr — 监听地址(IP)</label>
         <input type="text" name="listen_addr" value="{{.Cfg.ListenAddr}}">
         <label>verbose — 日志级别(1=调试 0=信息)</label>
@@ -119,10 +120,16 @@
     <div class="grid">
       <div>
         <label>spam_filter — 垃圾分类 API 开关(0=关闭,决策模型外挂)</label>
-        <select name="spam_filter">
-          <option value="0" {{if eq .Cfg.SpamFilter 0}}selected{{end}}>0(关闭)</option>
-          <option value="1" {{if eq .Cfg.SpamFilter 1}}selected{{end}}>1(启用)</option>
-        </select>
+        <div class="radio-btns">
+          <label class="radio-btn">
+            <input type="radio" name="spam_filter" value="0" {{if eq .Cfg.SpamFilter 0}}checked{{end}}>
+            <span>关闭</span>
+          </label>
+          <label class="radio-btn">
+            <input type="radio" name="spam_filter" value="1" {{if eq .Cfg.SpamFilter 1}}checked{{end}}>
+            <span>启用</span>
+          </label>
+        </div>
         <label>spam_api_timeout — 垃圾分类 API 超时(秒,失败即投收件箱)</label>
         <input type="number" name="spam_api_timeout" value="{{.Cfg.SpamApiTimeout}}">
       </div>
@@ -160,6 +167,129 @@
   });
   var t = new URLSearchParams(location.search).get('tab');
   if (t) activateTab(t);
+})();
+</script>
+
+<!-- ---- 域名解析设置指南对话框 ---- -->
+<div id="dnsOverlay" class="dns-overlay" style="display:none">
+  <div class="dns-dialog">
+    <h3>域名解析设置指南</h3>
+    <p class="muted">在你的域名服务商解析面板中，添加以下记录（值已按当前服务器配置动态生成，点击「复制」按钮复制对应值）：</p>
+    <table class="dns-table">
+      <tr><th>主机记录</th><th>类型</th><th>记录值</th><th></th></tr>
+      <tr>
+        <td>@</td><td>MX</td>
+        <td id="dnsMxVal">mail.<span class="dns-domain">{{.Cfg.Domain}}</span>（优先级 10）</td>
+        <td><button type="button" class="copybtn" data-copy="mail.{{.Cfg.Domain}}">复制</button></td>
+      </tr>
+      <tr>
+        <td>mail</td><td>A</td>
+        <td id="dnsAVal">检测中…</td>
+        <td><button type="button" class="copybtn" data-copyref="dnsAVal">复制</button></td>
+      </tr>
+      <tr>
+        <td>@</td><td>TXT (SPF)</td>
+        <td id="dnsSpfVal">检测中…</td>
+        <td><button type="button" class="copybtn" data-copyref="dnsSpfVal">复制</button></td>
+      </tr>
+      {{if .DkimTxt}}
+      <tr>
+        <td>mail._domainkey</td><td>TXT (DKIM)</td>
+        <td class="dns-dkim">{{.DkimTxt}}</td>
+        <td><button type="button" class="copybtn" data-copytext="{{.DkimTxt}}">复制</button></td>
+      </tr>
+      {{end}}
+    </table>
+    <p class="muted">说明：MX 记录让其他邮件服务器找到本邮件域的收信主机；A 记录与 SPF 中的 IP
+    来自浏览器所在的公网出口（与本服务器一致）；DKIM 行仅在服务器上已生成签名密钥
+    （<code>cmailctl dkim</code>）时显示。MX 优先级填 10 即可。</p>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="gray" id="dnsClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  function activateTab(name) {
+    document.querySelectorAll('.tab-pane').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'tab-' + name);
+    });
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tab === name);
+    });
+  }
+  document.querySelectorAll('.tab-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () { activateTab(btn.dataset.tab); });
+  });
+  var t = new URLSearchParams(location.search).get('tab');
+  if (t) activateTab(t);
+
+  /* ---- DNS guide dialog ---- */
+  function currentDomain() {
+    var el = document.querySelector('#tab-basic input[name="domain"]');
+    return (el && el.value.trim()) || '{{.Cfg.Domain}}';
+  }
+  function copyText(text, btn) {
+    var done = function () {
+      var old = btn.textContent;
+      btn.textContent = '已复制';
+      setTimeout(function () { btn.textContent = old; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, btn); done(); });
+    } else {
+      fallbackCopy(text, btn); done();
+    }
+  }
+  function fallbackCopy(text, btn) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  function openDnsGuide() {
+    var dom = currentDomain().replace(/^@?/, '');
+    var mxCell = document.getElementById('dnsMxVal');
+    mxCell.textContent = 'mail.' + dom + '（优先级 10）';
+    mxCell.closest('tr').querySelector('.copybtn').dataset.copy = 'mail.' + dom;
+    document.getElementById('dnsOverlay').style.display = 'flex';
+    fillPublicIp();
+  }
+  function fillPublicIp() {
+    var aCell = document.getElementById('dnsAVal');
+    var spfCell = document.getElementById('dnsSpfVal');
+    var ctl = aCell.closest('tr').querySelector('.copybtn');
+    fetch('https://api.ipify.org?format=json', { timeout: 5000 })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        aCell.textContent = j.ip;
+        spfCell.textContent = 'v=spf1 mx ip4:' + j.ip + ' ~all';
+        ctl.dataset.copy = j.ip;
+      })
+      .catch(function () {
+        aCell.textContent = '（无法自动检测，请手动填写公网 IP）';
+        spfCell.textContent = 'v=spf1 mx ip4:你的公网IP ~all';
+      });
+  }
+  var guideBtn = document.getElementById('dnsGuideBtn');
+  if (guideBtn) guideBtn.addEventListener('click', openDnsGuide);
+  var closeBtn = document.getElementById('dnsClose');
+  if (closeBtn) closeBtn.addEventListener('click', function () {
+    document.getElementById('dnsOverlay').style.display = 'none';
+  });
+  document.querySelectorAll('.copybtn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      if (btn.dataset.copy) copyText(btn.dataset.copy, btn);
+      else if (btn.dataset.copyref) {
+        var cell = document.getElementById(btn.dataset.copyref);
+        if (cell) copyText(cell.textContent.replace(/（.*）/, '').trim(), btn);
+      } else if (btn.dataset.copytext) copyText(btn.dataset.copytext, btn);
+    });
+  });
 })();
 </script>
 {{end}}
