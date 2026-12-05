@@ -51,6 +51,17 @@
   .tab-btn.active { background:#1c2128; color:#e6edf3; border-color:#444c56; }
   .tab-pane { display:none; }
   .tab-pane.active { display:block; }
+  /* element-ui 风格 switch */
+  .switch-row { display:flex; align-items:center; gap:10px; }
+  .switch { position:relative; display:inline-block; width:44px; height:22px; }
+  .switch input { display:none; }
+  .switch .slider { position:absolute; inset:0; background:#6b7280;
+      border-radius:22px; transition:background .2s; cursor:pointer; }
+  .switch .slider::before { content:""; position:absolute; width:16px; height:16px;
+      left:3px; top:3px; background:#fff; border-radius:50%; transition:left .2s; }
+  .switch input:checked + .slider { background:#409eff; }
+  .switch input:checked + .slider::before { left:25px; }
+  .switch-label { font-size:13px; color:#c9d1d9; }
   /* button-style radio */
   .radio-btns { display:flex; gap:8px; }
   .radio-btn { display:inline-flex; align-items:center; gap:6px; cursor:pointer;
@@ -63,13 +74,15 @@
   .dns-overlay { position:fixed; inset:0; background:rgba(0,0,0,.55);
       display:flex; align-items:center; justify-content:center; z-index:100; }
   .dns-dialog { background:var(--bg); border:1px solid var(--line); border-radius:8px;
-      padding:20px 22px; max-width:720px; width:92%; max-height:85vh; overflow:auto;
+      padding:20px 22px; max-width:960px; width:94%; max-height:85vh; overflow:auto;
       box-shadow:0 8px 30px rgba(0,0,0,.45); }
   .dns-dialog h3 { margin:0 0 10px; }
   .dns-table { width:100%; border-collapse:collapse; margin:10px 0; font-size:13px; }
   .dns-table th, .dns-table td { border:1px solid var(--line); padding:7px 9px;
       text-align:left; word-break:break-all; }
-  .dns-table th { background:#161b22; }
+  .dns-table th { background:#fff; color:#111; text-align:left; }
+  .dns-table td:nth-child(1), .dns-table td:nth-child(2),
+  .dns-table th:nth-child(1), .dns-table th:nth-child(2) { white-space:nowrap; }
   .dns-dkim { font-size:12px; }
   .copybtn { background:#21262d; color:#c9d1d9; border:1px solid #444c56;
       border-radius:6px; padding:3px 10px; font-size:12px; cursor:pointer;

@@ -119,17 +119,16 @@
     <input type="hidden" name="tab" value="model">
     <div class="grid">
       <div>
-        <label>spam_filter — 垃圾分类 API 开关(0=关闭,决策模型外挂)</label>
-        <div class="radio-btns">
-          <label class="radio-btn">
-            <input type="radio" name="spam_filter" value="0" {{if eq .Cfg.SpamFilter 0}}checked{{end}}>
-            <span>关闭</span>
+        <label>spam_filter — 垃圾分类(决策模型外挂)</label>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" name="spam_switch" value="1"
+                   {{if eq .Cfg.SpamFilter 1}}checked{{end}}>
+            <span class="slider"></span>
           </label>
-          <label class="radio-btn">
-            <input type="radio" name="spam_filter" value="1" {{if eq .Cfg.SpamFilter 1}}checked{{end}}>
-            <span>启用</span>
-          </label>
+          <span class="switch-label" id="spamStateText">{{if eq .Cfg.SpamFilter 1}}已开启{{else}}已关闭{{end}}</span>
         </div>
+        <input type="hidden" name="spam_filter" id="spamFilterVal" value="{{.Cfg.SpamFilter}}">
         <label>spam_api_timeout — 垃圾分类 API 超时(秒,失败即投收件箱)</label>
         <input type="number" name="spam_api_timeout" value="{{.Cfg.SpamApiTimeout}}">
       </div>
@@ -152,49 +151,31 @@
   </form>
 </div>
 
-<script>
-(function () {
-  function activateTab(name) {
-    document.querySelectorAll('.tab-pane').forEach(function (p) {
-      p.classList.toggle('active', p.id === 'tab-' + name);
-    });
-    document.querySelectorAll('.tab-btn').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.tab === name);
-    });
-  }
-  document.querySelectorAll('.tab-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () { activateTab(btn.dataset.tab); });
-  });
-  var t = new URLSearchParams(location.search).get('tab');
-  if (t) activateTab(t);
-})();
-</script>
-
 <!-- ---- 域名解析设置指南对话框 ---- -->
 <div id="dnsOverlay" class="dns-overlay" style="display:none">
   <div class="dns-dialog">
     <h3>域名解析设置指南</h3>
     <p class="muted">在你的域名服务商解析面板中，添加以下记录（值已按当前服务器配置动态生成，点击「复制」按钮复制对应值）：</p>
     <table class="dns-table">
-      <tr><th>主机记录</th><th>类型</th><th>记录值</th><th></th></tr>
+      <tr><th>主机名</th><th>类型</th><th>记录值</th><th></th></tr>
       <tr>
-        <td>@</td><td>MX</td>
+        <td class="nowrap">@</td><td class="nowrap">MX</td>
         <td id="dnsMxVal">mail.<span class="dns-domain">{{.Cfg.Domain}}</span>（优先级 10）</td>
         <td><button type="button" class="copybtn" data-copy="mail.{{.Cfg.Domain}}">复制</button></td>
       </tr>
       <tr>
-        <td>mail</td><td>A</td>
+        <td class="nowrap">mail</td><td class="nowrap">A</td>
         <td id="dnsAVal">检测中…</td>
         <td><button type="button" class="copybtn" data-copyref="dnsAVal">复制</button></td>
       </tr>
       <tr>
-        <td>@</td><td>TXT (SPF)</td>
+        <td class="nowrap">@</td><td class="nowrap">TXT</td>
         <td id="dnsSpfVal">检测中…</td>
         <td><button type="button" class="copybtn" data-copyref="dnsSpfVal">复制</button></td>
       </tr>
       {{if .DkimTxt}}
       <tr>
-        <td>mail._domainkey</td><td>TXT (DKIM)</td>
+        <td class="nowrap">mail._domainkey</td><td class="nowrap">TXT</td>
         <td class="dns-dkim">{{.DkimTxt}}</td>
         <td><button type="button" class="copybtn" data-copytext="{{.DkimTxt}}">复制</button></td>
       </tr>
@@ -225,6 +206,16 @@
   var t = new URLSearchParams(location.search).get('tab');
   if (t) activateTab(t);
 
+  /* ---- 决策模型开关(switch) ---- */
+  var sw = document.getElementById('spamSwitch');
+  var swText = document.getElementById('spamStateText');
+  var swVal = document.getElementById('spamFilterVal');
+  function syncSwitch() {
+    swVal.value = sw.checked ? '1' : '0';
+    swText.textContent = sw.checked ? '已开启' : '已关闭';
+  }
+  if (sw) sw.addEventListener('change', syncSwitch);
+
   /* ---- DNS guide dialog ---- */
   function currentDomain() {
     var el = document.querySelector('#tab-basic input[name="domain"]');
@@ -237,12 +228,12 @@
       setTimeout(function () { btn.textContent = old; }, 1200);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, btn); done(); });
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
     } else {
-      fallbackCopy(text, btn); done();
+      fallbackCopy(text); done();
     }
   }
-  function fallbackCopy(text, btn) {
+  function fallbackCopy(text) {
     var ta = document.createElement('textarea');
     ta.value = text;
     ta.style.position = 'fixed'; ta.style.opacity = '0';
