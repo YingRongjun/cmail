@@ -229,6 +229,7 @@
     <p>是否在保存后立即重启服务，使新配置生效？</p>
     <p class="muted">守护进程只在启动时读取 config.json：「保存并重启」立即生效；「仅保存」在下次重启后生效。</p>
     <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" class="gray" id="saveAbort">取消</button>
       <button type="button" class="gray" id="saveCancel">仅保存</button>
       <button type="button" id="saveRestart">保存并重启</button>
     </div>
@@ -315,6 +316,11 @@
   }
   document.getElementById('saveRestart').addEventListener('click', function () { finishSave(true); });
   document.getElementById('saveCancel').addEventListener('click', function () { finishSave(false); });
+  /* 取消:关闭对话框,既不保存也不重启 */
+  document.getElementById('saveAbort').addEventListener('click', function () {
+    pendingForm = null;
+    document.getElementById('saveOverlay').style.display = 'none';
+  });
 
   /* ---- DNS guide dialog ---- */
   function currentDomain() {
