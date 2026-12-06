@@ -433,9 +433,10 @@
       .then(function (r) { return r.json(); })
       .then(function (j) {
         if (!j.ok) { certFlash(j.error || '保存失败', true); return; }
-        renderCertSummary(Object.assign({}, j, {
-          configured: true, cert_pem: certTa.value, key_pem: keyTa.value
-        }));
+        /* 保存响应只含 ok/warning/subject——重新拉取完整摘要 */
+        fetch('/config/cert').then(function (r) { return r.json(); })
+          .then(function (fresh) { renderCertSummary(fresh); })
+          .catch(function () {});
         certFlash('证书已保存' + (j.warning ? '(警告: ' + j.warning + ')' : '') +
           '。重启服务后生效。', false);
       })
