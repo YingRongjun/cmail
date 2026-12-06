@@ -55,14 +55,15 @@ sleep 1
 
 send_mail() {
 python3 - "$1" <<'PYINNER'
-import ssl, smtplib, sys, traceback
+import ssl, smtplib, sys, json, traceback
 ctx = ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
 try:
+    dom = json.load(open("config.json")).get("domain", "example.com")
     s = smtplib.SMTP_SSL("127.0.0.1", 1465, context=ctx, timeout=10)
     s.ehlo("tester")
-    s.sendmail("outsider@example.org", ["alice@cftools.space"],
-               "From: outsider@example.org\r\nTo: alice@cftools.space\r\n"
-               "Subject: case %s\r\n\r\nbody\r\n" % sys.argv[1])
+    s.sendmail("outsider@example.org", ["alice@" + dom],
+               "From: outsider@example.org\r\nTo: alice@%s\r\n"
+               "Subject: case %s\r\n\r\nbody\r\n" % (dom, sys.argv[1]))
     s.quit()
 except Exception:
     traceback.print_exc()
