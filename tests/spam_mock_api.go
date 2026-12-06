@@ -9,6 +9,9 @@
 //     delay  → sleep 6s, then spam  (tests the API timeout → fail open)
 //     garbage→ content is not JSON  (tests parse tolerance → fail open)
 //     error  → HTTP 500 with an error body
+//     chunk  → spam decision answered with Transfer-Encoding: chunked and
+//              forced flushes, like real cloud APIs (DeepSeek) even under
+//              Connection: close  (tests the de-chunk path)
 // Responds to every POST with an OpenAI-style body whose content is the
 // flat decision contract {"decision": ..., "score": ...}.
 package main
@@ -22,12 +25,12 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:18081", "listen address")
-	mode := flag.String("mode", "spam", "spam|junk|clean|delay|garbage|error")
+	mode := flag.String("mode", "spam", "spam|junk|clean|delay|garbage|error|chunk")
 	flag.Parse()
 
 	decision, score := "clean", 0.05
 	switch *mode {
-	case "spam", "delay":
+	case "spam", "delay", "chunk":
 		decision, score = "spam", 0.97
 	case "junk":
 		decision, score = "junk", 0.70
@@ -48,6 +51,21 @@ func main() {
 			time.Sleep(6 * time.Second)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if *mode == "chunk" {
+			// hide Content-Length (forces Go into chunked encoding) and
+			// flush in pieces so several real chunks go out
+			w.Header().Del("Content-Length")
+			body := fmt.Sprintf(`{"choices": [{"message": {"role": "assistant", `+
+				`"content": %q}}]}`, content)
+			fl, _ := w.(http.Flusher)
+			for _, part := range []string{body[:20], body[20:60], body[60:]} {
+				fmt.Fprint(w, part)
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			return
+		}
 		fmt.Fprintf(w, `{"choices": [{"message": {"role": "assistant", `+
 			`"content": %q}}]}`, content)
 	}

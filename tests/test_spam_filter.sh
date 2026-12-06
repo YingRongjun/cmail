@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # Spam-filter E2E (steps 1-3 of the decision-model plan):
 # instance with spam_filter=1 pointing at the mock API; verifies the
-# three-way routing and every fail-open path.
+# three-way routing and every fail-open path, plus the chunked-response
+# de-chunk path (case G, cf. DeepSeek).
+#
+# check() convention: check <name> <actual> <expected> <detail>
+# Every case measures its own delivery delta against a per-case baseline.
 set -u
 W=/tmp/cmail-spam
 MAINPID=$(systemctl --user show cmail -p MainPID --value)
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
 
 passed=0; failed=0
-check() { if [ "$2" = "1" ]; then passed=$((passed+1)); echo "  ok    $1";
-          else failed=$((failed+1)); echo "  FAIL  $1  ${3:-}"; fi; }
+check()    { if [ "$2" = "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
+             else failed=$((failed+1)); echo "  FAIL  $1  (got: ${2:-} want: ${3:-} ${4:-})"; fi; }
+check_le() { if [ "${2:-99999}" -le "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
+             else failed=$((failed+1)); echo "  FAIL  $1  (took ${2:-?}s, limit ${3}s)"; fi; }
 
 # 0. clean slate: no strays on the ports we need
 for p in $(pgrep -x cmaild); do
@@ -23,6 +29,10 @@ rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
 start_mock() { nohup /tmp/spam_mock -addr 127.0.0.1:18081 \
                -mode "$1" > mock.log 2>&1 < /dev/null & echo $! > mock.pid; sleep 0.6; }
 stop_mock()  { [ -f mock.pid ] && kill "$(cat mock.pid)" 2>/dev/null; rm -f mock.pid; sleep 0.3; }
+# wait until the instance SMTPS port is free again after killing a daemon
+# (avoid bind races between consecutive restarts) */
+wait_1465_free() { for i in 1 2 3 4 5 6 7 8 9 10; do \
+    ss -tln | grep -q ':1465 ' || return 0; sleep 0.3; done; return 1; }
 
 # instance: greylist off (independent coverage), spam filter ON → mock
 python3 -c "
@@ -68,10 +78,10 @@ start_mock spam
 send_mail A
 sleep 0.5
 N=$(junk_count)
-check "A: spam decision delivered to 垃圾邮件 folder" "$N" = "1" "junk=$N"
+check "A: spam decision delivered to 垃圾邮件 folder" "$N" "1" "junk=$N"
 F=$(ls "$JUNKDIR" 2>/dev/null | head -1)
 check "A: X-Spam-Flag header present" \
-      "$(grep -ac 'X-Spam-Flag: YES' "$JUNKDIR/$F" 2>/dev/null)" = "1" "$F"
+      "$(grep -ac 'X-Spam-Flag: YES' "$JUNKDIR/$F" 2>/dev/null)" "1" "$F"
 stop_mock
 
 # ---- case B: mock says clean → INBOX ----
@@ -80,53 +90,77 @@ start_mock clean
 send_mail B
 sleep 0.5
 N=$(( $(inbox_count) - B_IN_BEFORE ))
-check "B: clean decision delivered to INBOX" "$N" = "1" "inbox delta=$N"
+check "B: clean decision delivered to INBOX" "$N" "1" "inbox delta=$N"
 stop_mock
 
 # ---- case C: garbage content → parse failure → fail open INBOX ----
+C_IN_BEFORE=$(inbox_count)
 start_mock garbage
 send_mail C
 sleep 0.5
-N=$(( $(inbox_count) - B_IN_BEFORE ))
-check "C: garbage API output fails open to INBOX" "$N" = "1" "inbox delta=$N"
+N=$(( $(inbox_count) - C_IN_BEFORE ))
+check "C: garbage API output fails open to INBOX" "$N" "1" "inbox delta=$N"
 stop_mock
 
 # ---- case D: slow API (6s) > timeout (5s) → fail open INBOX ----
+D_IN_BEFORE=$(inbox_count)
 start_mock delay
 send_mail D
 sleep 0.5
-N=$(( $(inbox_count) - B_IN_BEFORE ))
-check "D: slow API times out and fails open to INBOX" "$N" = "1" "inbox delta=$N"
+N=$(( $(inbox_count) - D_IN_BEFORE ))
+check "D: slow API times out and fails open to INBOX" "$N" "1" "inbox delta=$N"
 stop_mock
 
 # ---- case E: API down entirely → fail open INBOX (and quick) ----
-T0=$(date +%s)
+E_IN_BEFORE=$(inbox_count)
+T0=$(date +%s%N)
 send_mail E
-T1=$(date +%s)
+T1=$(date +%s%N)
 sleep 0.5
-N=$(( $(inbox_count) - B_IN_BEFORE ))
-DT=$(( T1 - T0 ))
-check "E: API down fails open to INBOX" "$N" = "1" "inbox delta=$N"
-check "E: API down returns quickly (<=2s)" "$DT" -le "2" "took ${DT}s"
+N=$(( $(inbox_count) - E_IN_BEFORE ))
+check "E: API down fails open to INBOX" "$N" "1" "inbox delta=$N"
+check_le "E: API down returns quickly (<=2s)" "$(( (T1 - T0) / 1000000000 ))" 2
 
 # ---- case F: config spam_filter=0 → API is never consulted ----
 python3 -c "
 import json
 cfg = json.load(open('config.json')); cfg['spam_filter']=0
 json.dump(cfg, open('config.json','w'))"
-kill "$(cat daemon.pid)" 2>/dev/null || true; sleep 0.5
+kill "$(cat daemon.pid)" 2>/dev/null || true
+wait_1465_free || { echo "F: port 1465 never freed"; exit 1; }
 nohup ~/cmail/cmaild -c config.json > d2.log 2>&1 < /dev/null &
+echo $! > daemon.pid
 sleep 1
+F_IN_BEFORE=$(inbox_count)
 start_mock spam
 send_mail F
 sleep 0.5
-N=$(( $(inbox_count) - B_IN_BEFORE ))
-check "F: filter off → mail to INBOX even with spam verdict" "$N" = "1"
+N=$(( $(inbox_count) - F_IN_BEFORE ))
+check "F: filter off → mail to INBOX even with spam verdict" "$N" "1" "inbox delta=$N"
+stop_mock
+
+# ---- case G: chunked response (real cloud APIs answer chunked even with
+#      Connection: close, cf. DeepSeek) → de-chunked → Junk ----
+python3 -c "
+import json
+cfg = json.load(open('config.json')); cfg['spam_filter']=1
+json.dump(cfg, open('config.json','w'))"
+kill "$(cat daemon.pid)" 2>/dev/null || true
+wait_1465_free || { echo "G: port 1465 never freed"; exit 1; }
+nohup ~/cmail/cmaild -c config.json > d3.log 2>&1 < /dev/null &
+echo $! > daemon.pid
+sleep 1
+G_JUNK_BEFORE=$(junk_count)
+start_mock chunk
+send_mail G
+sleep 0.5
+N=$(( $(junk_count) - G_JUNK_BEFORE ))
+check "G: chunked API response de-chunked → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
 stop_mock
 
 # ---- log evidence ----
 echo "---- daemon log (spam decisions):"
-grep -hE "spam filter decision|failing open|greylist" d.log d2.log 2>/dev/null | tail -5
+grep -hE "spam filter decision|failing open|greylist" d.log d2.log d3.log 2>/dev/null | tail -6
 
 kill "$(cat daemon.pid)" 2>/dev/null || true
 cd / || exit 0

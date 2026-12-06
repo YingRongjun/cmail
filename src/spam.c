@@ -18,6 +18,7 @@
  */
 #include "common.h"
 #include "cJSON.h"
+#include <ctype.h>
 #include <netdb.h>
 #include <openssl/ssl.h>
 
@@ -106,6 +107,104 @@ static int spam_tcp_connect(const char *host, int port, int timeout_sec)
     }
     freeaddrinfo(res);
     return fd;
+}
+
+/* ------------------------------------------------------------------ */
+/* http response helpers                                               */
+/* ------------------------------------------------------------------ */
+
+/* write all bytes through the raw fd (http) or the TLS session (https).
+ * fd_write_all alone would push PLAINTEXT into an established TLS
+ * session — the server drops the connection and the read side sees a
+ * silent EOF (this is exactly what happened against api.deepseek.com). */
+static int spam_write_all(int fd, SSL *ssl, const void *buf, size_t len)
+{
+    if (!ssl)
+        return fd_write_all(fd, buf, len);
+    const char *p = buf;
+    size_t off = 0;
+    while (off < len) {
+        int n = SSL_write(ssl, p + off, (int)(len - off));
+        if (n <= 0)
+            return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+/* Cloud APIs (DeepSeek among them) answer with Transfer-Encoding: chunked
+ * even when the request says Connection: close; the raw body then carries
+ * hex chunk-size lines that break JSON parsing.  When the headers announce
+ * chunked encoding, rebuild the clean body into a new Buf and swap it in;
+ * any structural surprise keeps the original (parse fails open as before). */
+static void http_dechunk(Buf *resp)
+{
+    if (!resp->d || resp->len < 4)
+        return;
+    char *hdr_end = strstr(resp->d, "\r\n\r\n");
+    if (!hdr_end)
+        return;
+    size_t hlen = (size_t)(hdr_end - resp->d);
+    char *lc = malloc(hlen + 1);
+    if (!lc)
+        return;
+    for (size_t i = 0; i < hlen; i++)
+        lc[i] = (char)tolower((unsigned char)resp->d[i]);
+    lc[hlen] = '\0';
+    char *te = strstr(lc, "transfer-encoding:");
+    int chunked = te && strstr(te, "chunked");
+    free(lc);
+    if (!chunked)
+        return;
+
+    Buf out = {0};
+    const char *r = hdr_end + 4;
+    const char *end = resp->d + resp->len;
+    for (;;) {
+        unsigned long sz = 0;
+        int ndig = 0;
+        while (r < end && isxdigit((unsigned char)*r)) {
+            unsigned long v = (unsigned long)*r - '0';
+            if (*r > '9')
+                v = (unsigned long)(*r | 32) - 'a' + 10;
+            sz = sz * 16 + v;
+            ndig++;
+            r++;
+        }
+        if (ndig == 0)
+            goto keep;               /* not chunk-shaped */
+        while (r < end && *r != '\n') /* skip chunk extensions */
+            r++;
+        if (r >= end)
+            goto keep;
+        r++;
+        if (sz == 0)
+            break;                   /* last-chunk terminator */
+        if ((unsigned long)(end - r) < sz)
+            goto keep;               /* truncated stream */
+        if (buf_append(&out, r, (size_t)sz) != 0)
+            goto keep;
+        r += sz;
+        while (r < end && (*r == '\r' || *r == '\n'))
+            r++;
+    }
+    /* rebuild as <headers>\r\n\r\n<body> — downstream logic still needs the
+     * header block to locate the body */
+    {
+        size_t htot = (size_t)(hdr_end - resp->d) + 4;
+        Buf nb = {0};
+        if (buf_append(&nb, resp->d, htot) != 0 ||
+            buf_append(&nb, out.d, out.len) != 0) {
+            buf_free(&nb);
+            goto keep;
+        }
+        buf_free(&out);
+        buf_free(resp);
+        *resp = nb;
+    }
+    return;
+keep:
+    buf_free(&out);
 }
 
 /* ------------------------------------------------------------------ */
@@ -240,20 +339,26 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                           "Host: %s\r\n"
                           "Content-Type: application/json\r\n"
                           "Connection: close\r\n"
-                          "Content-Length: %zu\r\n"
-                          "\r\n",                            /* 头块结束空行 */
+                          "Content-Length: %zu\r\n",
                           path, host, blen);
         int wfail = 0;
         if (cfg->spam_api_key[0]) {
             char auth[400];
-            int al = snprintf(auth, sizeof auth, "Authorization: Bearer %.300s\r\n",
+            /* the Authorization header (with the blank line that terminates
+             * the header block) must go BEFORE the empty line — writing hdr
+             * with its own "\r\n\r\n" first used to strand the auth header
+             * inside the request body */
+            int al = snprintf(auth, sizeof auth,
+                              "Authorization: Bearer %.300s\r\n"
+                              "\r\n",
                               cfg->spam_api_key);
-            wfail = (fd_write_all(fd, hdr, (size_t)hl) < 0 ||
-                     fd_write_all(fd, auth, (size_t)al) < 0);
+            wfail = (spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
+                     spam_write_all(fd, ssl, auth, (size_t)al) < 0);
         } else {
-            wfail = fd_write_all(fd, hdr, (size_t)hl) < 0;
+            wfail = spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
+                    spam_write_all(fd, ssl, "\r\n", 2) < 0;
         }
-        wfail = wfail || fd_write_all(fd, body, blen) < 0;
+        wfail = wfail || spam_write_all(fd, ssl, body, blen) < 0;
         free(body);
         if (wfail) {
             if (ssl) SSL_free(ssl);
@@ -285,6 +390,8 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
     if (sctx) SSL_CTX_free(sctx);
     close(fd);
 
+    http_dechunk(&resp);
+
     /* locate the body */
     char *pbody = NULL;
     {
@@ -295,7 +402,11 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
     int rc = -1;
     cJSON *root = pbody ? cJSON_Parse(pbody) : NULL;
     if (!root) {
-        log_msg(LOG_ERROR, "spam: API response unparseable, failing open");
+        char peek[120];
+        snprintf(peek, sizeof peek, "%.80s", pbody ? pbody
+                 : (resp.d ? resp.d : "(no response)"));
+        log_msg(LOG_ERROR, "spam: API response unparseable, failing open (body: %s)",
+                peek);
         buf_free(&resp);
         return -1;
     }
