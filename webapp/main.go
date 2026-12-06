@@ -1012,6 +1012,9 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 		flashRedirect(w, r, failTo, "", "请求校验失败(CSRF),请重试")
 		return
 	}
+	// capture the identity before the save: a changed domain/hostname means
+	// the TLS certificate must be re-issued for the new name
+	oldCfg, _ := a.loadConfig()
 	// The load, the merge and the save run as one locked read-modify-write
 	// (see updateConfig), and nothing is written when validation fails.
 	var errs []string
@@ -1035,19 +1038,98 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	if tab != "" {
 		okTo = "/config?tab=" + tab
 	}
+
+	// identity changed → re-issue the self-signed certificate (CN=hostname,
+	// SAN covers hostname+domain) so TLS keeps matching the mail host. The
+	// old certificate is kept as <cert>.bak-<epoch> for the audit trail;
+	// generation runs on temp files first so a failure never clobbers it.
+	certNote, certErr := "", ""
+	newCfg, _ := a.loadConfig()
+	if oldCfg.Domain != newCfg.Domain || oldCfg.Hostname != newCfg.Hostname {
+		if err := a.regenCert(&newCfg); err != nil {
+			certErr = "证书更新失败(已保留原证书): " + err.Error()
+		} else {
+			certNote = "(证书已更新为 " + newCfg.Hostname + ")"
+		}
+	}
+
 	// the save dialog asks whether to restart right away — the daemon only
 	// reads config.json at startup, so a restart is what makes it effective
 	if r.FormValue("restart_after_save") == "1" {
 		out, code := a.systemctl("restart")
 		if code == -1 {
-			flashRedirect(w, r, okTo, "", "配置已保存,但重启服务失败: "+out)
+			flashRedirect(w, r, okTo, "", "配置已保存"+certNote+",但重启服务失败: "+out)
 			return
 		}
 		flashRedirect(w, r, okTo,
-			"配置已保存,服务已重启,新配置已生效(当前状态: "+a.serviceStatus()+")", "")
+			"配置已保存"+certNote+",服务已重启,新配置已生效(当前状态: "+a.serviceStatus()+")",
+			certErr)
 		return
 	}
-	flashRedirect(w, r, okTo, "配置已保存。服务运行中时需重启后生效。", "")
+	if certErr != "" {
+		flashRedirect(w, r, okTo, "配置已保存。服务运行中时需重启后生效。", certErr)
+		return
+	}
+	flashRedirect(w, r, okTo, "配置已保存"+certNote+"。服务运行中时需重启后生效。", "")
+}
+
+// regenCert re-issues the self-signed TLS certificate for the configured
+// identity (CN = hostname, SAN = hostname + domain + localhost + 127.0.0.1)
+// via the system openssl. New files are built as <cert>.new / <key>.new and
+// swapped in only on success; the previous certificate/key survive as
+// <cert>.bak-<epoch> / <key>.bak-<epoch> for the audit trail.
+func (a *App) regenCert(cfg *Config) error {
+	if strings.TrimSpace(cfg.TLSCert) == "" || strings.TrimSpace(cfg.TLSKey) == "" {
+		return errors.New("tls_cert/tls_key 未配置")
+	}
+	certPath, keyPath := cfg.TLSCert, cfg.TLSKey
+	if !filepath.IsAbs(certPath) {
+		certPath = filepath.Join(a.Root, certPath)
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(a.Root, keyPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+		return err
+	}
+	host := strings.TrimSpace(cfg.Hostname)
+	if host == "" {
+		host = "mail." + strings.TrimSpace(cfg.Domain)
+	}
+	tmpC, tmpK := certPath+".new", keyPath+".new"
+	args := []string{"req", "-x509", "-newkey", "rsa:2048", "-nodes",
+		"-days", "3650", "-keyout", tmpK, "-out", tmpC,
+		"-subj", "/CN=" + host,
+		"-addext", "subjectAltName=DNS:" + host + ",DNS:" + cfg.Domain +
+			",DNS:localhost,IP:127.0.0.1"}
+	out, err := exec.Command("openssl", args...).CombinedOutput()
+	if err != nil {
+		os.Remove(tmpC)
+		os.Remove(tmpK)
+		return fmt.Errorf("openssl: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	epoch := time.Now().Unix()
+	_ = os.WriteFile(certPath+fmt.Sprintf(".bak-%d", epoch), mustRead(certPath), 0600)
+	_ = os.WriteFile(keyPath+fmt.Sprintf(".bak-%d", epoch), mustRead(keyPath), 0600)
+	if err := os.Rename(tmpC, certPath); err != nil {
+		os.Remove(tmpC)
+		os.Remove(tmpK)
+		return err
+	}
+	if err := os.Rename(tmpK, keyPath); err != nil {
+		os.Rename(certPath+".bak-"+fmt.Sprint(epoch), certPath) // roll key back too
+		os.Remove(tmpK)
+		return err
+	}
+	_ = os.Chmod(keyPath, 0600)
+	return nil
+}
+
+// mustRead is a best-effort read for audit backups; a missing old file is
+// not an error (first certificate ever).
+func mustRead(path string) []byte {
+	data, _ := os.ReadFile(path)
+	return data
 }
 
 func (a *App) handleService(w http.ResponseWriter, r *http.Request) {
