@@ -14,6 +14,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
@@ -1046,8 +1047,11 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	certNote, certErr := "", ""
 	newCfg, _ := a.loadConfig()
 	if oldCfg.Domain != newCfg.Domain || oldCfg.Hostname != newCfg.Hostname {
-		if err := a.regenCert(&newCfg); err != nil {
+		skipped, err := a.regenCert(&newCfg)
+		if err != nil {
 			certErr = "证书更新失败(已保留原证书): " + err.Error()
+		} else if skipped {
+			certNote = "(检测到 CA 签发证书,未自动重签)"
 		} else {
 			certNote = "(证书已更新为 " + newCfg.Hostname + ")"
 		}
@@ -1078,9 +1082,12 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 // via the system openssl. New files are built as <cert>.new / <key>.new and
 // swapped in only on success; the previous certificate/key survive as
 // <cert>.bak-<epoch> / <key>.bak-<epoch> for the audit trail.
-func (a *App) regenCert(cfg *Config) error {
+// Returns skipped=true (no error) when the current certificate is CA-signed
+// (Issuer != Subject) — never auto-overwrite a real CA certificate with a
+// self-signed one; the operator manages renewal manually.
+func (a *App) regenCert(cfg *Config) (bool, error) {
 	if strings.TrimSpace(cfg.TLSCert) == "" || strings.TrimSpace(cfg.TLSKey) == "" {
-		return errors.New("tls_cert/tls_key 未配置")
+		return false, errors.New("tls_cert/tls_key 未配置")
 	}
 	certPath, keyPath := cfg.TLSCert, cfg.TLSKey
 	if !filepath.IsAbs(certPath) {
@@ -1089,8 +1096,28 @@ func (a *App) regenCert(cfg *Config) error {
 	if !filepath.IsAbs(keyPath) {
 		keyPath = filepath.Join(a.Root, keyPath)
 	}
+	// CA-signed protection: parsed + Issuer differs from Subject → skip
+	if cb, err := os.ReadFile(certPath); err == nil {
+		if pair, err := tls.X509KeyPair(cb, mustRead(keyPath)); err == nil {
+			if leaf, e := x509.ParseCertificate(pair.Certificate[0]); e == nil {
+				same := leaf.Issuer.String() == leaf.Subject.String()
+				fmt.Fprintln(os.Stderr, "regenCert: CA-check issuer=",
+					leaf.Issuer.CommonName, "subject=",
+					leaf.Subject.CommonName, "self-signed=", same)
+				if !same {
+					return true, nil
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, "regenCert: leaf parse err:", e)
+			}
+		} else {
+			fmt.Fprintln(os.Stderr, "regenCert: pair err:", err)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "regenCert: cert read err:", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
-		return err
+		return false, err
 	}
 	host := strings.TrimSpace(cfg.Hostname)
 	if host == "" {
@@ -1106,7 +1133,7 @@ func (a *App) regenCert(cfg *Config) error {
 	if err != nil {
 		os.Remove(tmpC)
 		os.Remove(tmpK)
-		return fmt.Errorf("openssl: %v (%s)", err, strings.TrimSpace(string(out)))
+		return false, fmt.Errorf("openssl: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	epoch := time.Now().Unix()
 	_ = os.WriteFile(certPath+fmt.Sprintf(".bak-%d", epoch), mustRead(certPath), 0600)
@@ -1114,15 +1141,15 @@ func (a *App) regenCert(cfg *Config) error {
 	if err := os.Rename(tmpC, certPath); err != nil {
 		os.Remove(tmpC)
 		os.Remove(tmpK)
-		return err
+		return false, err
 	}
 	if err := os.Rename(tmpK, keyPath); err != nil {
 		os.Rename(certPath+".bak-"+fmt.Sprint(epoch), certPath) // roll key back too
 		os.Remove(tmpK)
-		return err
+		return false, err
 	}
 	_ = os.Chmod(keyPath, 0600)
-	return nil
+	return false, nil
 }
 
 // mustRead is a best-effort read for audit backups; a missing old file is
@@ -1130,6 +1157,148 @@ func (a *App) regenCert(cfg *Config) error {
 func mustRead(path string) []byte {
 	data, _ := os.ReadFile(path)
 	return data
+}
+
+/* ------------------------------------------------------------------ */
+/* TLS 证书管理(域名输入框旁按钮 → 居中弹窗)                             */
+/* ------------------------------------------------------------------ */
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func jsonFail(w http.ResponseWriter, msg string) {
+	writeJSON(w, map[string]any{"ok": false, "error": msg})
+}
+
+// resolve the on-disk certificate/key paths for the current config
+func (a *App) certPaths(cfg Config) (string, string) {
+	if strings.TrimSpace(cfg.TLSCert) == "" || strings.TrimSpace(cfg.TLSKey) == "" {
+		return "", ""
+	}
+	certPath, keyPath := cfg.TLSCert, cfg.TLSKey
+	if !filepath.IsAbs(certPath) {
+		certPath = filepath.Join(a.Root, certPath)
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(a.Root, keyPath)
+	}
+	return certPath, keyPath
+}
+
+// GET /config/cert — current certificate summary + PEM contents for the
+// management dialog. The private key is echoed on purpose: the console is
+// protected by randomly generated credentials over HTTPS, and paste-in is
+// the primary workflow — being able to see what is deployed lets the
+// operator verify it.
+func (a *App) handleCertGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Redirect(w, r, "/config", http.StatusSeeOther)
+		return
+	}
+	cfg, _ := a.loadConfig()
+	info := map[string]any{
+		"ok": true, "hostname": cfg.Hostname, "domain": cfg.Domain,
+		"subject": "", "san": []string{}, "issuer": "", "notafter": "",
+		"days_left": -1, "ca_signed": false, "cert_pem": "", "key_pem": "",
+		"configured": false,
+	}
+	certPath, keyPath := a.certPaths(cfg)
+	if certPath == "" {
+		jsonFail(w, "tls_cert/tls_key 未配置")
+		return
+	}
+	cb, cbErr := os.ReadFile(certPath)
+	kb, _ := os.ReadFile(keyPath)
+	if cbErr == nil {
+		info["cert_pem"] = string(cb)
+		info["configured"] = true
+	}
+	if len(cb) > 0 && len(kb) > 0 {
+		if pair, err := tls.X509KeyPair(cb, kb); err == nil {
+			if leaf, e := x509.ParseCertificate(pair.Certificate[0]); e == nil {
+				sans := append([]string(nil), leaf.DNSNames...)
+				info["subject"] = leaf.Subject.CommonName
+				info["san"] = sans
+				info["issuer"] = leaf.Issuer.CommonName
+				info["notafter"] = leaf.NotAfter.Format("2006-01-02")
+				info["days_left"] = int(time.Until(leaf.NotAfter).Hours() / 24)
+				info["ca_signed"] = leaf.Issuer.String() != leaf.Subject.String()
+				info["key_pem"] = string(kb)
+			}
+		}
+	}
+	writeJSON(w, info)
+}
+
+// POST /config/cert — validate (parse cert, parse key, public keys must
+// match) then swap into place; previous files survive as .bak-<epoch>.
+func (a *App) handleCertSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/config", http.StatusSeeOther)
+		return
+	}
+	if !csrfOK(r) {
+		jsonFail(w, "请求校验失败(CSRF),请重试")
+		return
+	}
+	certPEM := r.FormValue("cert_pem")
+	keyPEM := r.FormValue("key_pem")
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		jsonFail(w, "证书或私钥无法解析/两者不匹配: "+err.Error())
+		return
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		jsonFail(w, "证书解析失败: "+err.Error())
+		return
+	}
+	cfg, _ := a.loadConfig()
+	certPath, keyPath := a.certPaths(cfg)
+	if certPath == "" {
+		jsonFail(w, "tls_cert/tls_key 未配置")
+		return
+	}
+	warning := ""
+	if host := strings.TrimSpace(cfg.Hostname); host != "" {
+		if err := leaf.VerifyHostname(host); err != nil {
+			warning = "证书 SAN 不包含当前主机名 " + host + "(仍已保存)"
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+		jsonFail(w, "证书目录创建失败: "+err.Error())
+		return
+	}
+	epoch := time.Now().Unix()
+	_ = os.WriteFile(certPath+fmt.Sprintf(".bak-%d", epoch), mustRead(certPath), 0600)
+	_ = os.WriteFile(keyPath+fmt.Sprintf(".bak-%d", epoch), mustRead(keyPath), 0600)
+	if err := os.WriteFile(certPath, []byte(certPEM), 0644); err != nil {
+		jsonFail(w, "证书写入失败: "+err.Error())
+		return
+	}
+	if err := os.WriteFile(keyPath, []byte(keyPEM), 0600); err != nil {
+		jsonFail(w, "私钥写入失败: "+err.Error())
+		return
+	}
+	fmt.Fprintln(os.Stderr, "cmailweb: TLS certificate updated (CN="+
+		leaf.Subject.CommonName+", CA="+fmt.Sprint(leaf.Issuer.String() !=
+		leaf.Subject.String())+", by="+r.RemoteAddr+")")
+	writeJSON(w, map[string]any{"ok": true, "warning": warning,
+		"subject": leaf.Subject.CommonName})
+}
+
+// dispatcher for the single /config/cert endpoint: GET = read, POST = save
+func (a *App) handleCertGetOrSave(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		a.handleCertGet(w, r)
+	case http.MethodPost:
+		a.handleCertSave(w, r)
+	default:
+		http.Redirect(w, r, "/config", http.StatusSeeOther)
+	}
 }
 
 func (a *App) handleService(w http.ResponseWriter, r *http.Request) {
@@ -1314,6 +1483,7 @@ func main() {
 	mux.HandleFunc("/logout", app.requireLogin(app.handleLogout))
 	mux.HandleFunc("/config", app.requireLogin(app.handleConfig))
 	mux.HandleFunc("/config/save", app.requireLogin(app.handleConfigSave))
+	mux.HandleFunc("/config/cert", app.requireLogin(app.handleCertGetOrSave))
 	mux.HandleFunc("/service", app.requireLogin(app.handleService))
 	mux.HandleFunc("/users", app.requireLogin(app.handleUsers))
 	mux.HandleFunc("/users/add", app.requireLogin(app.handleUserAdd))

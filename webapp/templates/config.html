@@ -38,6 +38,7 @@
         <label>domain — 本邮件域</label>
         <input type="text" name="domain" value="{{.Cfg.Domain}}">
         <button type="button" class="gray" id="dnsGuideBtn">域名解析设置指南</button>
+        <button type="button" class="gray" id="certBtn">TLS 证书</button>
         <label>listen_addr — 监听地址(IP)</label>
         <input type="text" name="listen_addr" value="{{.Cfg.ListenAddr}}">
         <label>server_ip — 邮箱服务器 IP 地址(公网,用于域名解析指南预填)</label>
@@ -222,6 +223,28 @@
   </div>
 </div>
 
+<!-- ---- TLS 证书管理对话框(水平垂直居中) ---- -->
+<div id="certOverlay" class="dns-overlay" style="display:none">
+  <div class="dns-dialog" style="max-width:760px">
+    <h3>TLS 证书</h3>
+    <div id="certSummary" class="muted">加载中…</div>
+    <div id="certWarn" class="flash bad" style="display:none;margin:10px 0 0;max-width:none"></div>
+    <div id="certMsg" class="flash ok" style="display:none;margin:10px 0 0;max-width:none"></div>
+    <label>服务器证书(PEM;CA 签发请按 叶证书 → 中间链 顺序拼接)</label>
+    <textarea id="certPem" rows="10" class="mono" style="width:100%" spellcheck="false"></textarea>
+    <label>私钥(PEM;与证书必须配对)</label>
+    <div class="row" style="margin:0">
+      <button type="button" class="gray small" id="keyToggle">查看/编辑私钥</button>
+      <span class="muted" id="keyState">已隐藏</span>
+    </div>
+    <textarea id="keyPem" rows="10" class="mono" style="width:100%;display:none" spellcheck="false"></textarea>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" class="gray" id="certClose">关闭</button>
+      <button type="button" id="certSave">保存证书</button>
+    </div>
+  </div>
+</div>
+
 <!-- ---- 保存确认对话框(水平垂直居中) ---- -->
 <div id="saveOverlay" class="dns-overlay" style="display:none">
   <div class="dns-dialog" style="max-width:430px">
@@ -338,6 +361,95 @@
   document.getElementById('saveAbort').addEventListener('click', function () {
     pendingForm = null;
     document.getElementById('saveOverlay').style.display = 'none';
+  });
+
+  /* ---- TLS 证书管理弹窗 ---- */
+  var csrfVal = (document.querySelector('input[name="_csrf"]') || {}).value || '';
+  var certTa = document.getElementById('certPem');
+  var keyTa = document.getElementById('keyPem');
+  var keyShown = false;
+  function certFlash(text, bad) {
+    var el = document.getElementById(bad ? 'certWarn' : 'certMsg');
+    var other = document.getElementById(bad ? 'certMsg' : 'certWarn');
+    other.style.display = 'none';
+    el.textContent = text;
+    el.style.display = 'block';
+  }
+  function renderCertSummary(j) {
+    var el = document.getElementById('certSummary');
+    if (!j.configured) {
+      el.textContent = '尚未配置证书(保存后自动生成为 ' + j.hostname + ')';
+      return;
+    }
+    if (!j.subject) {
+      el.textContent = '已配置的证书无法解析,请重新粘贴正确的 PEM';
+      return;
+    }
+    var el2 = function (t, c) {
+      var s = document.createElement('span');
+      s.textContent = t;
+      if (c) s.className = c;
+      return s;
+    };
+    el.textContent = '';
+    el.appendChild(el2('CN: '));
+    el.appendChild(el2(j.subject, 'mono'));
+    if (j.san && j.san.length) {
+      el.appendChild(el2(' · SAN: '));
+      el.appendChild(el2(j.san.join(', '), 'mono'));
+    }
+    el.appendChild(el2(' · 签发者: ' + j.issuer + ' · 有效期至 ' + j.notafter + ' · '));
+    var days = j.days_left;
+    var cls = days < 0 ? 'badge off' : days < 7 ? 'badge off' :
+              days < 30 ? 'badge' : 'badge on';
+    var label = days < 0 ? '已过期 ' + (-days) + ' 天' : '剩余 ' + days + ' 天';
+    el.appendChild(el2(label, cls));
+    el.appendChild(el2(j.ca_signed ? ' · CA 签发' : ' · 自签名'));
+    if (j.ca_signed)
+      el.appendChild(el2('(改域名不会覆盖,需自行续期)'));
+  }
+  function openCertDialog() {
+    document.getElementById('certMsg').style.display = 'none';
+    document.getElementById('certWarn').style.display = 'none';
+    document.getElementById('certOverlay').style.display = 'flex';
+    keyShown = false;
+    keyTa.style.display = 'none';
+    document.getElementById('keyState').textContent = '已隐藏';
+    fetch('cert').then(function (r) { return r.json(); }).then(function (j) {
+      renderCertSummary(j);
+      certTa.value = j.cert_pem || '';
+      keyTa.value = j.key_pem || '';
+    }).catch(function () {
+      certFlash('证书信息加载失败', true);
+    });
+  }
+  document.getElementById('certBtn').addEventListener('click', openCertDialog);
+  document.getElementById('certClose').addEventListener('click', function () {
+    document.getElementById('certOverlay').style.display = 'none';
+  });
+  document.getElementById('keyToggle').addEventListener('click', function () {
+    keyShown = !keyShown;
+    keyTa.style.display = keyShown ? 'block' : 'none';
+    document.getElementById('keyState').textContent =
+      keyShown ? '可见(请勿在共享屏幕时展示)' : '已隐藏';
+  });
+  document.getElementById('certSave').addEventListener('click', function () {
+    var body = new URLSearchParams({
+      _csrf: csrfVal, cert_pem: certTa.value, key_pem: keyTa.value
+    });
+    fetch('cert', { method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString() })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) { certFlash(j.error || '保存失败', true); return; }
+        renderCertSummary(Object.assign({}, j, {
+          configured: true, cert_pem: certTa.value, key_pem: keyTa.value
+        }));
+        certFlash('证书已保存' + (j.warning ? '(警告: ' + j.warning + ')' : '') +
+          '。重启服务后生效。', false);
+      })
+      .catch(function () { certFlash('保存请求失败', true); });
   });
 
   /* ---- DNS guide dialog ---- */
