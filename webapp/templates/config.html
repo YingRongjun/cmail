@@ -222,6 +222,19 @@
   </div>
 </div>
 
+<!-- ---- 保存确认对话框(水平垂直居中) ---- -->
+<div id="saveOverlay" class="dns-overlay" style="display:none">
+  <div class="dns-dialog" style="max-width:430px">
+    <h3>保存设置</h3>
+    <p>是否在保存后立即重启服务，使新配置生效？</p>
+    <p class="muted">守护进程只在启动时读取 config.json：「保存并重启」立即生效；「仅保存」在下次重启后生效。</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" class="gray" id="saveCancel">仅保存</button>
+      <button type="button" id="saveRestart">保存并重启</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   var ICON_COPY = '<svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"></path><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"></path></svg>';
@@ -275,23 +288,33 @@
     document.getElementById('greylistOverlay').style.display = 'none';
   });
 
-  /* ---- 保存时询问是否顺带重启服务 ---- */
+  /* ---- 保存确认:自定义居中对话框(不用原生 confirm) ---- */
+  var pendingForm = null;
   document.querySelectorAll('form[id^="tab-"]').forEach(function (f) {
-    f.addEventListener('submit', function () {
-      var inp = f.querySelector('input[name="restart_after_save"]');
-      if (!inp) {
-        inp = document.createElement('input');
-        inp.type = 'hidden';
-        inp.name = 'restart_after_save';
-        f.appendChild(inp);
-      }
-      inp.value = window.confirm(
-        '是否在保存后立即重启服务使新配置生效？\n\n' +
-        '「确定」= 保存并重启服务\n' +
-        '「取消」= 仅保存(下次重启后生效)') ? '1' : '0';
-      /* 表单继续正常提交,由服务端执行保存(+可选重启) */
+    f.addEventListener('submit', function (e) {
+      e.preventDefault();
+      pendingForm = f;
+      document.getElementById('saveOverlay').style.display = 'flex';
     });
   });
+  function finishSave(restart) {
+    var f = pendingForm;
+    pendingForm = null;
+    document.getElementById('saveOverlay').style.display = 'none';
+    if (!f)
+      return;
+    var inp = f.querySelector('input[name="restart_after_save"]');
+    if (!inp) {
+      inp = document.createElement('input');
+      inp.type = 'hidden';
+      inp.name = 'restart_after_save';
+      f.appendChild(inp);
+    }
+    inp.value = restart ? '1' : '0';
+    f.submit();   /* submit() 不再触发 submit 事件监听,不会递归 */
+  }
+  document.getElementById('saveRestart').addEventListener('click', function () { finishSave(true); });
+  document.getElementById('saveCancel').addEventListener('click', function () { finishSave(false); });
 
   /* ---- DNS guide dialog ---- */
   function currentDomain() {
