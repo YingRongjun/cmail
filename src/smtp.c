@@ -279,6 +279,21 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                 /* local recipient (MX role, no authentication required):
                  * bare name, the mail domain, or the server's own hostname */
                 if (auth_exists(cfg, local)) {
+                    /* per-user mailbox quota: reject the recipient up front
+                     * so the sender learns immediately (452 = retry later,
+                     * e.g. after the user cleans up) */
+                    if (cfg->mailbox_quota > 0) {
+                        char qmd[1100];
+                        if (maildir_folder_path(cfg, local, "", qmd,
+                                                sizeof qmd) == 0 &&
+                            maildir_quota_exceeded(cfg, qmd, 0)) {
+                            log_msg(LOG_INFO,
+                                    "smtp: RCPT %s rejected (mailbox over "
+                                    "quota)", local);
+                            write_str(fd, "452 4.2.2 Mailbox full (quota \r\n");
+                            continue;
+                        }
+                    }
                     /* greylisting (strict tuple): unknown (IP/24, sender,
                      * recipient) on an unauthenticated MX session gets a
                      * temporary 450 — legitimate MTAs retry and are then
@@ -401,6 +416,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             const char *junkfolder = SPAM_FOLDER;
 
             int ok = 1;
+            int quota_fail = 0;
             for (int i = 0; i < nrcpt && ok; i++) {
                 Buf fin = {0};
                 buf_appendf(&fin,
@@ -425,9 +441,15 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                 char md[1100];
                 const char *folder = (spam_dec == 1 || spam_dec == 2)
                                      ? junkfolder : "";
-                if (maildir_folder_path(cfg, rcpts[i], folder, md, sizeof md) < 0 ||
-                    maildir_deliver(md, fin.d, fin.len, 0, 0, cfg->hostname,
-                                    NULL, 0) < 0) {
+                int drc = -1;
+                if (maildir_folder_path(cfg, rcpts[i], folder, md,
+                                        sizeof md) == 0)
+                    drc = maildir_deliver(md, fin.d, fin.len, 0, 0,
+                                          cfg->hostname, NULL, 0,
+                                          cfg->mailbox_quota);
+                if (drc == -2)
+                    quota_fail = 1;
+                if (drc < 0) {
                     ok = 0;
                 }
                 buf_free(&fin);
@@ -465,6 +487,8 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             buf_free(&msg);
             if (ok && !qfail)
                 write_fmt(fd, "250 2.0.0 OK: queued as %s\r\n", qid);
+            else if (quota_fail)
+                write_str(fd, "452 4.2.2 Mailbox full (quota exceeded)\r\n");
             else
                 write_str(fd, "451 4.3.0 Temporary local delivery failure\r\n");
             smtp_reset_tx(mailfrom, sizeof mailfrom, rcpts, &nrcpt);

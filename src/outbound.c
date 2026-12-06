@@ -180,7 +180,8 @@ static void outbound_bounce(const Config *cfg, const char *from,
                 "The original message is not attached. Contact the server\r\n"
                 "administrator if you need help.\r\n",
                 cfg->hostname, local, cfg->domain, local, date, to, err, qid);
-    maildir_deliver(md, b.d, b.len, 0, 0, cfg->hostname, NULL, 0);
+    maildir_deliver(md, b.d, b.len, 0, 0, cfg->hostname, NULL, 0,
+                    cfg->mailbox_quota);
     buf_free(&b);
 }
 

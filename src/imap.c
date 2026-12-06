@@ -1939,8 +1939,10 @@ static void cmd_copy(Sess *s, PC *pc, const char *tag, int byuid, int is_move)
         if (maildir_msg_read(m->fname, &data, &dl) < 0)
             continue;
         char base[256] = "";
-        int ok = maildir_deliver(md, data, dl, m->flags, 0, s->cfg->hostname,
-                                 base, sizeof base) == 0;
+        int drc = maildir_deliver(md, data, dl, m->flags, 0,
+                                  s->cfg->hostname, base, sizeof base,
+                                  s->cfg->mailbox_quota);
+        int ok = drc == 0;
         free(data);
         if (!ok)
             continue;
@@ -2075,8 +2077,15 @@ static void cmd_append(Sess *s, PC *pc, const char *tag)
         return;
     }
     char base[256] = "";
-    if (maildir_deliver(md, msg, mlen, flags, idate, s->cfg->hostname,
-                        base, sizeof base) < 0) {
+    int drc = maildir_deliver(md, msg, mlen, flags, idate, s->cfg->hostname,
+                              base, sizeof base, s->cfg->mailbox_quota);
+    if (drc == -2) {
+        free(msg);
+        pc_free(folder);
+        write_fmt(s->fd, "%s NO Mailbox is full (quota exceeded)\r\n", tag);
+        return;
+    }
+    if (drc < 0) {
         free(msg);
         pc_free(folder);
         write_fmt(s->fd, "%s NO Server storage failure\r\n", tag);

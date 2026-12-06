@@ -89,6 +89,7 @@ type Config struct {
 	// and the whole-daemon cap; defaults 8 / 64
 	MaxConnPerIP  int `json:"max_conn_per_ip"`
 	MaxConnsTotal int `json:"max_conns_total"`
+	MailboxQuota  int `json:"mailbox_quota"`
 	// DKIM signing (outbound); the C daemon reads these from config.json.
 	// Kept here so web saves round-trip the fields instead of dropping them.
 	DkimSelector string `json:"dkim_selector"`
@@ -279,6 +280,9 @@ func validateConfig(cfg Config) []string {
 	}
 	if cfg.MaxConnPerIP < 1 || cfg.MaxConnPerIP > 256 {
 		probs = append(probs, "max_conn_per_ip 必须在 1-256 之间")
+	}
+	if cfg.MailboxQuota < 0 {
+		probs = append(probs, "mailbox_quota 不能为负数(0 = 不限)")
 	}
 	if cfg.MaxConnsTotal < 1 || cfg.MaxConnsTotal > 2048 {
 		probs = append(probs, "max_conns_total 必须在 1-2048 之间(守护进程连接表容量)")
@@ -965,6 +969,11 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setIntChecked("imaps_port", &cfg.IMAPSPort)
 	setIntChecked("auth_fail_max", &cfg.AuthFailMax)
 	setIntChecked("auth_fail_window", &cfg.AuthFailWindow)
+	if v := r.FormValue("mailbox_quota"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			cfg.MailboxQuota = n
+		}
+	}
 	setIntChecked("web_session_ttl", &cfg.WebSessionTTL)
 	setIntChecked("max_conn_per_ip", &cfg.MaxConnPerIP)
 	setIntChecked("max_conns_total", &cfg.MaxConnsTotal)

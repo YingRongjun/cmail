@@ -68,6 +68,7 @@ void config_defaults(Config *cfg)
     cfg->web_session_ttl  = 28800; /* web login lifetime, seconds (8 h) */
     cfg->max_conn_per_ip  = 8;     /* concurrent connections from one address */
     cfg->max_conns_total  = 256;   /* whole-daemon cap (heap table, max 2048) */
+    cfg->mailbox_quota    = 0;     /* per-user mailbox cap, bytes; 0 = unlimited */
     snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
     snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
     /* G-4 (review 8): greylisting is opt-in — a default-on feature broke
@@ -139,6 +140,7 @@ int config_load(const char *path, Config *cfg)
     cfg_int(&cfg->web_session_ttl,   root, "web_session_ttl");
     cfg_int(&cfg->max_conn_per_ip,   root, "max_conn_per_ip");
     cfg_int(&cfg->max_conns_total,   root, "max_conns_total");
+    cfg_int(&cfg->mailbox_quota,     root, "mailbox_quota");
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
     cfg_int(&cfg->greylist,      root, "greylist");
@@ -224,6 +226,7 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddNumberToObject(root, "web_session_ttl",  (double)cfg->web_session_ttl);
     cJSON_AddNumberToObject(root, "max_conn_per_ip",  (double)cfg->max_conn_per_ip);
     cJSON_AddNumberToObject(root, "max_conns_total",  (double)cfg->max_conns_total);
+    cJSON_AddNumberToObject(root, "mailbox_quota",     (double)cfg->mailbox_quota);
     cJSON_AddStringToObject(root, "dkim_selector",    cfg->dkim_selector);
     cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
     cJSON_AddNumberToObject(root, "greylist",         (double)cfg->greylist);

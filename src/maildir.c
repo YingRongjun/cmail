@@ -450,11 +450,105 @@ int maildir_uid_assign(const char *md, const char *const *bases, int nbases,
 /* ------------------------------------------------------------------ */
 /* delivery                                                            */
 /* ------------------------------------------------------------------ */
-int maildir_deliver(const char *md, const char *data, size_t len, unsigned flags,
-                    time_t idate, const char *hosttag, char *baseout, size_t bocap)
+/* total size of the message files of the user rooted at `root` (INBOX
+ * plus every ".folder"; .retention has no new//cur/ and is skipped) */
+static long usage_folder_msgs(const char *d)
 {
+    DIR *dp = opendir(d);
+    if (!dp)
+        return 0;
+    long total = 0;
+    struct dirent *e;
+    struct stat st;
+    char p[1700];
+    while ((e = readdir(dp)) != NULL) {
+        if (e->d_name[0] == '.')
+            continue;
+        snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode))
+            total += (long)st.st_size;
+    }
+    closedir(dp);
+    return total;
+}
+
+/* user root behind a maildir path: INBOX's maildir IS the user root, a
+ * folder maildir is <root>/.<name> — the basename tells which */
+static void user_root_of(const char *md, char *out, size_t cap)
+{
+    const char *slash = strrchr(md, '/');
+    const char *bn = slash ? slash + 1 : md;
+    if (bn[0] == '.' && bn[1])
+        snprintf(out, cap, "%.*s", (int)(slash - md), md);
+    else
+        snprintf(out, cap, "%s", md);
+}
+
+/* 1 when adding `incoming` bytes to the mailbox rooted at md would
+ * exceed the configured per-user quota (0 = unlimited) */
+int maildir_quota_exceeded(const Config *cfg, const char *md, size_t incoming)
+{
+    if (cfg->mailbox_quota <= 0)
+        return 0;
+    char root[1100];
+    user_root_of(md, root, sizeof root);
+    long total = 0;
+    char d[1400];
+    snprintf(d, sizeof d, "%s/new", root);
+    total += usage_folder_msgs(d);
+    snprintf(d, sizeof d, "%s/cur", root);
+    total += usage_folder_msgs(d);
+    DIR *dp = opendir(root);
+    if (dp) {
+        struct dirent *e;
+        while ((e = readdir(dp)) != NULL) {
+            if (e->d_name[0] != '.' || !e->d_name[1] ||
+                !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".retention"))
+                continue;
+            snprintf(d, sizeof d, "%s/%s/new", root, e->d_name);
+            total += usage_folder_msgs(d);
+            snprintf(d, sizeof d, "%s/%s/cur", root, e->d_name);
+            total += usage_folder_msgs(d);
+        }
+        closedir(dp);
+    }
+    return total + (long)incoming > (long)cfg->mailbox_quota;
+}
+
+int maildir_deliver(const char *md, const char *data, size_t len, unsigned flags,
+                    time_t idate, const char *hosttag, char *baseout, size_t bocap,
+                    long quota)
+{
+    /* quota gate (only when a cap is configured; -2 = over quota) */
+    if (quota > 0) {
+        char root[1100];
+        user_root_of(md, root, sizeof root);
+        long used = 0;
+        char qd[1400];
+        snprintf(qd, sizeof qd, "%s/new", root);
+        used += usage_folder_msgs(qd);
+        snprintf(qd, sizeof qd, "%s/cur", root);
+        used += usage_folder_msgs(qd);
+        DIR *qp = opendir(root);
+        if (qp) {
+            struct dirent *qe;
+            while ((qe = readdir(qp)) != NULL) {
+                if (qe->d_name[0] != '.' || !qe->d_name[1] ||
+                    !strcmp(qe->d_name, "..") || !strcmp(qe->d_name, ".retention"))
+                    continue;
+                snprintf(qd, sizeof qd, "%s/%s/new", root, qe->d_name);
+                used += usage_folder_msgs(qd);
+                snprintf(qd, sizeof qd, "%s/%s/cur", root, qe->d_name);
+                used += usage_folder_msgs(qd);
+            }
+            closedir(qp);
+        }
+        if (used + (long)len > quota)
+            return -2;
+    }
     if (maildir_ensure(md) < 0)
         return -1;
+
     char host[128];
     if (!hosttag || !*hosttag) {
         if (gethostname(host, sizeof host - 1) != 0)

@@ -9,6 +9,7 @@ server to be running with the users already created by cmailctl
 (the deploy script does this).
 """
 import base64
+import json
 import os
 import shutil
 import socket
@@ -39,6 +40,15 @@ USER_A = "alice"
 USER_B = "bob"
 PASS_A = "alicepw1"
 PASS_B = "bobpw2222"
+
+# recipient domain: read the deployment's config.json so the suite follows
+# the configured mail domain instead of a hardcoded one (run from the
+# deployment dir; falls back to the hostname when run elsewhere)
+try:
+    with open("config.json", encoding="utf-8") as _f:
+        DOMAIN = json.load(_f).get("domain") or "rj103"
+except Exception:
+    DOMAIN = "rj103"
 
 def read_max_mail_size():
     """the C-1 flood test must exceed whatever max_mail_size is configured"""
@@ -156,7 +166,7 @@ def test_smtp():
     body_token = "cmail-body-token-%d" % int(time.time() * 1000)
     msg = [
         "From: Sender One <sender@example.org>",
-        "To: alice@rj103, Bob <bob@rj103>",
+        "To: alice@" + DOMAIN + ", Bob <bob@" + DOMAIN + ">",
         "Subject: SMTP test %s" % body_token,
         "Date: Thu, 22 Nov 2026 10:00:00 +0800",
         "Message-ID: <suite-%s@example.org>" % body_token,
@@ -203,7 +213,7 @@ def test_smtp():
     c.cmd("RCPT TO:<%s>" % USER_B, 250)
     c.cmd("DATA", 354)
     for ln in ["From: Second Sender <second@example.org>",
-               "To: %s@rj103" % USER_B,
+               "To: " + USER_B + "@" + DOMAIN,
                "Subject: SMTP second %s" % body_token,
                "",
                "second message body"]:
@@ -545,7 +555,7 @@ def test_imap(body_token):
 
     # APPEND with literal and flags
     append_msg = ("From: Appender <app@example.org>\r\n"
-                  "To: alice@rj103\r\n"
+                  "To: alice@" + DOMAIN + "\r\n"
                   "Subject: appended message\r\n"
                   "\r\n"
                   "appended body line\r\n")
@@ -749,7 +759,7 @@ def test_cross(body_token):
     token = "cross-token-%d" % int(time.time() * 1000)
     smtp_send([
         "From: cross@example.org",
-        "To: alice@rj103",
+        "To: alice@" + DOMAIN + "",
         "Subject: cross %s" % token,
         "",
         "this went through SMTP",

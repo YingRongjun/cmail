@@ -78,6 +78,7 @@ typedef struct {
      * and the whole-daemon cap; defaults 8 / 64 */
     int  max_conn_per_ip;
     int  max_conns_total;
+    int  mailbox_quota;      /* per-user mailbox cap in bytes, 0 = unlimited */
     /* outbound direct-to-MX delivery + DKIM signing */
     char dkim_selector[64];
     char dkim_key[512];
@@ -247,7 +248,12 @@ int  maildir_list_folders(const Config *cfg, const char *user, char ***names, in
 /* write a message; flags!=0 stores directly into cur/ with flags.
  * idate!=0 forces the file mtime. baseout receives the unique basename. */
 int  maildir_deliver(const char *md, const char *data, size_t len, unsigned flags,
-                     time_t idate, const char *hosttag, char *baseout, size_t bocap);
+                     time_t idate, const char *hosttag, char *baseout, size_t bocap,
+                     long quota /* per-user mailbox cap, 0 = unlimited */);
+
+/* 1 when adding `incoming` bytes to the mailbox behind md would exceed the
+ * configured per-user quota; 0 when quota is off or there is headroom */
+int  maildir_quota_exceeded(const Config *cfg, const char *md, size_t incoming);
 
 /* scan mailbox: resolve UIDs via the uidlist file, sort by UID ascending.
  * take_new=1 moves messages from new/ to cur/ (IMAP SELECT semantics). */
