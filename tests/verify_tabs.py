@@ -129,6 +129,7 @@ checks = {
     "灰名单帮助按钮+弹窗": "greylistHelpBtn" in b and "greylistOverlay" in b
                           and "使用原理与限制" in b,
     "server_ip 输入框": 'name="server_ip"' in b,
+    "保存询问重启": "restart_after_save" in b,
     "spam 字段": 'name="spam_api_url"' in b and 'name="spam_api_model"' in b,
 }
 for k, v in checks.items():

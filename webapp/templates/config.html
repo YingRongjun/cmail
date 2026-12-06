@@ -12,7 +12,7 @@
       <span class="badge {{if .Open}}on{{else}}off{{end}}">{{.Name}} :{{.Port}} {{if .Open}}开放{{else}}关闭{{end}}</span>
     {{end}}
   </p>
-  <p class="muted">修改参数保存后,需点击「重启」才会生效(守护进程只在启动时读取 config.json)。</p>
+  <p class="muted">保存参数时会询问是否立即重启服务;也可以在此手动重启。</p>
 </div>
 
 <div class="card">
@@ -273,6 +273,24 @@
   var glHelpClose = document.getElementById('greylistHelpClose');
   if (glHelpClose) glHelpClose.addEventListener('click', function () {
     document.getElementById('greylistOverlay').style.display = 'none';
+  });
+
+  /* ---- 保存时询问是否顺带重启服务 ---- */
+  document.querySelectorAll('form[id^="tab-"]').forEach(function (f) {
+    f.addEventListener('submit', function () {
+      var inp = f.querySelector('input[name="restart_after_save"]');
+      if (!inp) {
+        inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = 'restart_after_save';
+        f.appendChild(inp);
+      }
+      inp.value = window.confirm(
+        '是否在保存后立即重启服务使新配置生效？\n\n' +
+        '「确定」= 保存并重启服务\n' +
+        '「取消」= 仅保存(下次重启后生效)') ? '1' : '0';
+      /* 表单继续正常提交,由服务端执行保存(+可选重启) */
+    });
   });
 
   /* ---- DNS guide dialog ---- */

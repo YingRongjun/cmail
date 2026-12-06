@@ -1030,6 +1030,18 @@ func (a *App) handleConfigSave(w http.ResponseWriter, r *http.Request) {
 	if tab != "" {
 		okTo = "/config?tab=" + tab
 	}
+	// the save dialog asks whether to restart right away — the daemon only
+	// reads config.json at startup, so a restart is what makes it effective
+	if r.FormValue("restart_after_save") == "1" {
+		out, code := a.systemctl("restart")
+		if code == -1 {
+			flashRedirect(w, r, okTo, "", "配置已保存,但重启服务失败: "+out)
+			return
+		}
+		flashRedirect(w, r, okTo,
+			"配置已保存,服务已重启,新配置已生效(当前状态: "+a.serviceStatus()+")", "")
+		return
+	}
 	flashRedirect(w, r, okTo, "配置已保存。服务运行中时需重启后生效。", "")
 }
 
