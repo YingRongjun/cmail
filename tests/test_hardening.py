@@ -219,6 +219,9 @@ class Maild:
             # one address, so the test instance gets a higher per-IP limit
             "max_conn_per_ip": 32,
             "greylist": 0,   # covered by tests/test_greylist.py
+            # quota off: the Big-folder stress delivers hundreds of large
+            # messages and the per-delivery usage walk would turn it O(n²)
+            "mailbox_quota": 0,
             "verbose": 0,
         })
         with open(self.cfgpath, "w") as f:

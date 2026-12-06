@@ -290,7 +290,7 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                             log_msg(LOG_INFO,
                                     "smtp: RCPT %s rejected (mailbox over "
                                     "quota)", local);
-                            write_str(fd, "452 4.2.2 Mailbox full (quota \r\n");
+                            write_str(fd, "452 4.2.2 Mailbox full (quota exceeded)\r\n");
                             continue;
                         }
                     }

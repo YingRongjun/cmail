@@ -1151,25 +1151,16 @@ func (a *App) regenCert(cfg *Config) (bool, error) {
 	if !filepath.IsAbs(keyPath) {
 		keyPath = filepath.Join(a.Root, keyPath)
 	}
-	// CA-signed protection: parsed + Issuer differs from Subject → skip
+	// CA-signed protection: parsed + Issuer differs from Subject → skip.
+	// Unreadable/unparseable certificate data is treated as self-signed
+	// (i.e. eligible for re-signing).
 	if cb, err := os.ReadFile(certPath); err == nil {
 		if pair, err := tls.X509KeyPair(cb, mustRead(keyPath)); err == nil {
-			if leaf, e := x509.ParseCertificate(pair.Certificate[0]); e == nil {
-				same := leaf.Issuer.String() == leaf.Subject.String()
-				fmt.Fprintln(os.Stderr, "regenCert: CA-check issuer=",
-					leaf.Issuer.CommonName, "subject=",
-					leaf.Subject.CommonName, "self-signed=", same)
-				if !same {
-					return true, nil
-				}
-			} else {
-				fmt.Fprintln(os.Stderr, "regenCert: leaf parse err:", e)
+			if leaf, e := x509.ParseCertificate(pair.Certificate[0]); e == nil &&
+				leaf.Issuer.String() != leaf.Subject.String() {
+				return true, nil
 			}
-		} else {
-			fmt.Fprintln(os.Stderr, "regenCert: pair err:", err)
 		}
-	} else {
-		fmt.Fprintln(os.Stderr, "regenCert: cert read err:", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
 		return false, err

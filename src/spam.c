@@ -333,7 +333,10 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
 
     /* send request */
     {
-        char hdr[600];
+        /* 1024 covers path (599) + host (255) + fixed overhead with slack;
+         * snprintf's return value is still checked below — writing with a
+         * possibly-truncated length would read past the buffer (M-1) */
+        char hdr[1024];
         int hl = snprintf(hdr, sizeof hdr,
                           "POST %s HTTP/1.1\r\n"
                           "Host: %s\r\n"
@@ -342,6 +345,14 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                           "Content-Length: %zu\r\n",
                           path, host, blen);
         int wfail = 0;
+        if (hl < 0 || (size_t)hl >= sizeof hdr) {
+            if (ssl) SSL_free(ssl);
+            if (sctx) SSL_CTX_free(sctx);
+            close(fd);
+            free(body);
+            log_msg(LOG_ERROR, "spam: request header too long, failing open");
+            return -1;
+        }
         if (cfg->spam_api_key[0]) {
             char auth[400];
             /* the Authorization header (with the blank line that terminates
@@ -352,8 +363,12 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                               "Authorization: Bearer %.300s\r\n"
                               "\r\n",
                               cfg->spam_api_key);
-            wfail = (spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
-                     spam_write_all(fd, ssl, auth, (size_t)al) < 0);
+            if (al < 0 || (size_t)al >= sizeof auth) {
+                wfail = 1;
+            } else {
+                wfail = (spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
+                         spam_write_all(fd, ssl, auth, (size_t)al) < 0);
+            }
         } else {
             wfail = spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
                     spam_write_all(fd, ssl, "\r\n", 2) < 0;

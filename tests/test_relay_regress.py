@@ -64,6 +64,7 @@ cfg.update({
     "tls_cert": os.path.join(CMAIL, "certs/server.crt"),
     "tls_key": os.path.join(CMAIL, "certs/server.key"),
     "verbose": 0,
+    "mailbox_quota": 0,               # bulk deliveries: usage walk would be O(n²)
     "max_conns_total": 4096,          # R-2: far above the 64-slot table
     "max_conn_per_ip": 100,
 })

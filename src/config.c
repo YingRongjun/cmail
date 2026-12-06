@@ -188,6 +188,13 @@ int config_load(const char *path, Config *cfg)
     cfg_str(cfg->spam_api_key,   sizeof cfg->spam_api_key,   root, "spam_api_key");
     cfg_str(cfg->spam_api_model, sizeof cfg->spam_api_model, root, "spam_api_model");
     cfg_int(&cfg->spam_api_timeout, root, "spam_api_timeout");
+    /* clamp: 0 would make SO_RCVTIMEO/SO_SNDTIMEO {0,0} = never time out,
+     * wedging the SMTP child forever on a stalled API (web UI validates
+     * 1-60; hand-edited config.json gets the same clamp here) */
+    if (cfg->spam_api_timeout < 1)
+        cfg->spam_api_timeout = 5;
+    if (cfg->spam_api_timeout > 60)
+        cfg->spam_api_timeout = 60;
     cfg_str(cfg->server_ip,      sizeof cfg->server_ip,      root, "server_ip");
     cJSON_Delete(root);
     free(content);

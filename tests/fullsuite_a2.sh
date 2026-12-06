@@ -20,7 +20,7 @@ cfg.update({"smtp_port":0,"pop3_port":0,"imap_port":0,
             "smtps_port":1465,"pop3s_port":1995,"imaps_port":1993,
             "tls_cert":"$W/certs/server.crt","tls_key":"$W/certs/server.key",
             "hostname":"rj103","domain":"rj103",
-            "greylist":0,"spam_filter":0,"verbose":1})
+            "greylist":0,"spam_filter":0,"mailbox_quota":0,"verbose":1})
 json.dump(cfg, open("config.json","w"))
 PYSETUP
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 \

@@ -159,9 +159,51 @@ N=$(( $(junk_count) - G_JUNK_BEFORE ))
 check "G: chunked API response de-chunked → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
 stop_mock
 
+# ---- case H: spam_api_timeout=0 is clamped to 5s (L-2) — slow API still
+#      times out and fails open instead of wedging the child forever ----
+python3 -c "
+import json
+cfg = json.load(open('config.json'))
+cfg.update({'spam_filter':1,'spam_api_timeout':0,
+            'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions'})
+json.dump(cfg, open('config.json','w'))"
+kill "$(cat daemon.pid)" 2>/dev/null || true
+wait_1465_free || { echo "H: port 1465 never freed"; exit 1; }
+nohup ~/cmail/cmaild -c config.json > d4.log 2>&1 < /dev/null &
+echo $! > daemon.pid
+sleep 1
+H_IN_BEFORE=$(inbox_count)
+start_mock delay
+send_mail H
+sleep 1
+N=$(( $(inbox_count) - H_IN_BEFORE ))
+check "H: timeout=0 clamped → slow API fails open to INBOX" "$N" "1" "inbox delta=$N"
+stop_mock
+
+# ---- case I: 511-char spam_api_url (near the 512 cap) → request header
+#      stays in bounds, classification still works (M-1 regression) ----
+LONGPATH=$(python3 -c "print('a'*489)")
+python3 -c "
+import json
+cfg = json.load(open('config.json'))
+cfg['spam_api_url'] = 'http://127.0.0.1:18081/' + '$LONGPATH'
+json.dump(cfg, open('config.json','w'))"
+kill "$(cat daemon.pid)" 2>/dev/null || true
+wait_1465_free || { echo "I: port 1465 never freed"; exit 1; }
+nohup ~/cmail/cmaild -c config.json > d5.log 2>&1 < /dev/null &
+echo $! > daemon.pid
+sleep 1
+I_JUNK_BEFORE=$(junk_count)
+start_mock spam
+send_mail I
+sleep 0.5
+N=$(( $(junk_count) - I_JUNK_BEFORE ))
+check "I: 511-char spam_api_url classified → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+stop_mock
+
 # ---- log evidence ----
 echo "---- daemon log (spam decisions):"
-grep -hE "spam filter decision|failing open|greylist" d.log d2.log d3.log 2>/dev/null | tail -6
+grep -hE "spam filter decision|failing open|greylist" d.log d2.log d3.log d4.log d5.log 2>/dev/null | tail -6
 
 kill "$(cat daemon.pid)" 2>/dev/null || true
 cd / || exit 0

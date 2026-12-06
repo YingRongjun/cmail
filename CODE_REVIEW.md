@@ -1,73 +1,108 @@
-# cmail 代码审核报告（精简版 — 仅列待修项）
+# cmail 代码审核报告
 
-**审核日期**：2026-12-04（灰名单 review-9 修复复审 + 备注落实核对）
-**审核对象**：`7f22b73`（M-1/M-2/L-1/L-2 修复）、`2f0d023`（文档）、`100d999`（测试隔离 + clear 报错）、`0a21ab7`（拒绝 root 运行 + 4c/8b 测试加固）
-**审核方式**：逐项核对四项修复 + 新提交 diff 审查 + 对曾"伪通过"的 4d/4e 及新 4c 做独立 mutation 验证。
-
----
-
-## 复审结论
-
-**无待修项，审核通过。** 上一轮的 2 中 / 2 低全部正确修复；上轮两条备注均已落实——4c 伪通过问题已通过"拒绝 root + 改用未见元组 + root 下 skip"彻底修复，部署环境实测不再存疑。曾被指出为伪通过的 4d/4e，经独立 mutation 验证确认已真正锚定修复逻辑。
+**审核日期**：2026-12-06
+**审核范围**：`C:/proj/cmail` 全量源码 —— C 守护进程与管理工具（src/ 约 6,900 行）、Go Web 管理台（webapp/main.go 1,597 行）、模板、Makefile、systemd 单元、测试脚本。
+**本轮改动**：自上一轮（`0a21ab7`）以来的"重大改动"——新增 `src/spam.c`（外部垃圾邮件分类 API 客户端，449 行）、按用户邮箱配额（`mailbox_quota`，贯穿 config/maildir/smtp/imap/outbound）、连接表从固定数组改为按配置堆分配（`max_conns_total` 至 2048）、Web 管理台大幅扩展（TLS 证书管理弹窗、配额/垃圾邮件配置，+450 行）、IMAP 新增 UID EXPUNGE / NOOP 差异通知 / 命令 trace。
+**审核方式**：逐文件人工通读新增与大改模块、核对历史修复存活、对关键疑点做本地最小复现（见 M-1）。
 
 ---
 
-## 逐项核对（均已修复）
+## 一、总体评价
 
-### M-1【已修复】`gl_save()` 失败仍回 450
+本轮的工程重心从协议层转向产品化（配额、垃圾邮件分类、证书一键管理），整体实现保持了项目一贯的水准：新增的配额检查在 SMTP RCPT、IMAP APPEND、IMAP COPY、退信四处均做了落地；Web 端证书管理有 CSRF 防护、`tls.X509KeyPair` 双向校验、原子替换（tmp+rename）、CA 证书自动保护；`validateConfig` 对端口冲突、配额格式、超时范围等校验相当完整；连接表重构为堆分配并按配置夹紧，解决了旧 `g_child[64]` 的隐患。
 
-`src/greylist.c` 四处 `gl_save()` 返回值现已全部纳入判断：
-
-- `:228` 白名单刷新失败 → 只记日志，邮件照常放行（accept 保持默认 1）；
-- `:239` 转正写盘失败 → 记日志，accept=1（邮件放行，但 promotion 不持久化，注释已注明 "will re-greylist"）；
-- `:277` / `:287` 表满淘汰、新元组写入 → `recorded = (gl_save(...) == 0)`，`accept = recorded ? 0 : 1`，写盘失败即 fail-open；
-- `:126-129` `gl_load` 的 `fgets` 循环后补了 `ferror(f)` 检查，半读表（磁盘错误）判为加载失败。
-
-`greylist_allow` 的 `:333/:347/:363` 三处 `gl_save()` 原本就上抛返回值，无需改动。完整 fail-open 闭环成立。
-
-### M-2【已修复】4d/4e 两条测试伪通过
-
-- **4d**（`:150`）：改为 `lines[i] = " ".join(parts)`，59 天前的 `last` 种子真正写回文件；
-- **4e**（`:175`）：改为 `out.append(" ".join(parts))`，所有行保留、仅 `last` 改为 61 天前；并新增 `check("aged table written back non-empty", len(out) > 0)` 防止再次写回空表。
-
-**独立 mutation 验证**（我另用纯 Python 复刻 `gl_load` 裁剪 + `greylist_check` 刷新逻辑，在正确/变异三种实现下跑 4d/4e 断言）：
-
-| 实现 | 4d（59 天保留 + keep-alive 刷新） | 4e（61 天过期 → 450） |
-|------|------|------|
-| 正确（裁剪 + 刷新） | ok=True，refreshed=1 | ok=True，code=450 |
-| 变异：去掉刷新 | **ok=False，refreshed=0** | ok=True |
-| 变异：去掉过期裁剪 | ok=True | **ok=False，code=250** |
-
-两条测试分别能杀死对应的变异体，不再伪通过，G-3/L-2 的修复现已被有效锚定。
-
-### L-1【已修复】`greylist_clear` 锁失败竞态
-
-`greylist.c:377-385` 锁失败时直接 `return -1`，不再无条件 `unlink`；签名 `void` → `int`（`common.h:339` 同步）；`cmailctl.c:235-245` 检查返回值，失败时打印 `table NOT cleared` 并返回 1。测试 8b（`:248-255`）用 `chmod 000` 制造锁不可用，断言 rc=1 且表仍在。
-
-### L-2【已修复】白名单命中全表重写
-
-`greylist.c:226` 加 `if (now - ents[hit].last >= 86400)` 节流，每条白名单最多每天写盘一次；写失败只记日志、邮件仍放行。繁忙 MX 上不再每次命中都重写约 1 MB 全表并持全局锁。
+但本轮引入了一个**确定性的内存安全缺陷**（spam.c 的栈越界读），以及三处低风险遗留（响应文本残缺、超时无下限、调试输出残留）。**未发现远程未认证即可触发的高危问题**——M-1 需要管理员配置较长的 `spam_api_url`，其余均为配置误用或代码卫生问题。
 
 ---
 
-## 新提交审查
+## 二、需要修复的问题
 
-- `100d999` 端口预检（`test_greylist.py:27-38`）：连接 `127.0.0.1:1465` 成功即 `sys.exit(2)`，防止误连 stray daemon；`run_gl_isolated.sh` 只清理 stray 进程、实例生命周期交还测试脚本自身——设计合理，无注入面。
-- `2f0d023` 仅文档，无代码影响。
-- `0a21ab7`（备注 1 的修复，三重加固，均核对无误）：
-  - `cmaild`（`main.c:173`）与 `cmailweb`（`webapp/main.go:1078`）启动时 `geteuid()==0` 即拒绝退出；`cmailctl` 仅告警（救援场景允许 root）。systemd user service + `scripts/grant_bind.sh` 的 `cap_net_bind_service` 已覆盖特权端口，拒绝 root 无功能损失。这从根上保证套件在 rj103 上以非特权用户运行。
-  - `test_greylist.py` 新增 `IS_ROOT` 检测：4c/8b 两处 chmod 类注入在 root 下直接 `SKIP`（而非伪装成通过），非 root 下照常断言。
-  - **4c 改用从未见过的元组** `unreadable-probe@fresh.example`：可读表→450（记录新元组）、不可读表→250（fail-open），消除了"已是 whitelist、两种情况都 250"的无信号缺陷。我对此做了 mutation 验证——正确实现 code=250 通过，去掉 fail-open 后 code=450 失败，确认新 4c 能杀死变异体。
-- 全局扫描：无遗留调试输出、无 TODO/FIXME；前几轮修复点（`app_tok` 夹紧、`seqset` 夹紧、`MIME_MAX_DEPTH`、`cap_total`、R-1/R-2/R-3 等）抽查存活，无回归。
+### M-1【中】`spam.c` 请求头缓冲区 `hdr[600]` 栈越界读
+
+- **位置**：`src/spam.c:336-343`（`hdr[600]` 定义与 `snprintf` 返回值使用）、`:355-361`（`spam_write_all(..., hdr, (size_t)hl)`）
+- **问题**：
+
+  ```c
+  char hdr[600];
+  int hl = snprintf(hdr, sizeof hdr,
+                    "POST %s HTTP/1.1\r\nHost: %s\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Connection: close\r\nContent-Length: %zu\r\n",
+                    path, host, blen);
+  ...
+  spam_write_all(fd, ssl, hdr, (size_t)hl)   /* hl 可能是真实所需长度，远超 600 */
+  ```
+
+  `snprintf` 返回的是"格式化所需的总长度"（不含 NUL），可能大于缓冲区。`path` 来自 `spam_parse_url`，最长 599 字节；`host` 最长 255 字节；固定开销约 93 字节。`spam_api_url` 上限 512 字节，当 URL 接近上限时，`93 + path + host` 会超过 600。此时 `hl > 600`，随后 `spam_write_all(fd, ssl, hdr, hl)` 会**从 600 字节的栈缓冲区读出最多约 950 字节**——越界读 350 字节栈内容并作为 HTTP 请求头发往外部 API。
+
+- **本地复现**（ASan/最小用例，path=599、host=255）：
+
+  ```
+  hdr cap=600, snprintf returned hl=950
+  hl > cap ? YES -> OOB READ  (write_all would read 950 bytes from a 600-byte buffer)
+  overflow by 350 bytes
+  ```
+
+- **触发条件**：`spam_filter=1` 且 `spam_api_url` 长度接近 512（例如带较长 API 路径/查询串）。属管理员配置，但其后果是内存安全缺陷（栈信息泄露到 API），不应存在。
+- **建议**：把 `hdr` 增大到足以容纳最大 path+host（`char hdr[1024]` 或更大），**并**检查返回值——`if (hl < 0 || (size_t)hl >= sizeof hdr) { ...fail open... }`，不要用可能超界长度调用写函数。`auth[400]` 同理应加 `al >= sizeof auth` 检查（当前密钥上限 256，实测不越界，但模式一致更稳妥）。
+
+### L-1【低】`smtp.c:293` 配额拒绝响应文本残缺
+
+- **位置**：`src/smtp.c:293`
+- **问题**：`write_str(fd, "452 4.2.2 Mailbox full (quota \r\n");` —— 右括号与 `exceeded)` 缺失，客户端收到的是畸形行 `452 4.2.2 Mailbox full (quota `。同文件 `:491` 的完整回复是 `"452 4.2.2 Mailbox full (quota exceeded)\r\n"`，可见是复制时漏删的笔误。功能上 452 码正确，不影响投递逻辑，但响应文本不一致会让客户端/日志困惑。
+- **建议**：改为 `"452 4.2.2 Mailbox full (quota exceeded)\r\n"`。
+
+### L-2【低】`spam_api_timeout=0` 导致 socket 永不超时
+
+- **位置**：`src/config.c:190`（读取未夹紧）、`src/spam.c:307`（`set_sock_timeouts(fd, cfg->spam_api_timeout)`）、`src/util.c:7-17`
+- **问题**：`set_sock_timeouts(fd, 0)` 会设 `SO_RCVTIMEO/SO_SNDTIMEO = {0,0}`，在 Linux 上表示**永不超时**。Web 端 `validateConfig` 把 `spam_api_timeout` 限制在 1–60 秒，但**守护进程的 `config_load` 没有夹紧**——手动编辑 `config.json` 写入 `"spam_api_timeout": 0` 时，若 spam API 已连上却不返回数据，`SSL_read/recv` 会永久阻塞，处理该邮件的 SMTP 子进程被永久占住（占用一个连接槽，直到 systemd 重启）。默认值 5 正常，风险仅在手动误配。
+- **建议**：在 `config_load` 读取后夹紧 `if (cfg->spam_api_timeout < 1) cfg->spam_api_timeout = 5;`（上限 60 同理）；或在 `set_sock_timeouts` 内把 `sec<=0` 视作默认 300。
+
+### L-3【低】Web 管理台 `regenCert` 遗留调试输出
+
+- **位置**：`webapp/main.go:1159-1172`（4 处）
+- **问题**：`regenCert` 中有四处 `fmt.Fprintln(os.Stderr, "regenCert: ...")`（CA-check issuer/subject、leaf parse err、pair err、cert read err）。这是调试期残留，与早前 M-1/R-7 同类。虽然只在"域名/主机名变更触发重签证书"时执行（低频），但会在正常运维日志里混入原始诊断串，且 `CA-check issuer=... self-signed=...` 明显是临时调试行。
+- **建议**：删除这 4 行；如需诊断，用带级别/结构化字段的日志，或仅在真正出错分支保留一句 `log` 级错误。
 
 ---
 
-## 备注（非缺陷，无需修改）
+## 三、性能与健壮性备注（非缺陷，建议后续优化）
 
-- 上轮第二条备注（本地未实测）经确认不成立：实际测试在 **rj103 这台 Linux 机器上真实运行**，非模拟环境。部署环境 `test_greylist.py` 21/21、`test_relay_regress.py` 6/6、`test_dkim_verify.py` 4/4 均为实测结果。本轮审核结论为静态审读 + mutation 逻辑验证，与 rj103 实测互为印证。
+- **N-1 IMAP `NOOP` 的 O(n²) 差异检测**：`imap.c:2751-2799` 每次 NOOP 都 `maildir_scan_ex` 全扫邮箱，再用双重循环（`nmsgs × nn`）比对。7000 封邮件约 4,900 万次 `strcmp`/次 NOOP。Outlook 类客户端每分钟 NOOP 一次，大邮箱 + 多客户端会带来可观 CPU。建议改用 `base` 的哈希集合或直接比对 uidlist 的 uid 集合（O(n)）。
+- **N-2 配额检查的全扫成本**：`maildir_quota_exceeded` / `maildir_deliver` 每次都遍历用户所有文件夹的 `new/`+`cur/` 求总大小（`maildir.c:489-548`）。SMTP 每个本地 RCPT 触发一次（`:285-296`），IMAP `COPY 1:*` 每条消息触发一次。大邮箱 + 批量 COPY 是 O(邮件数²)。建议缓存/增量维护用量，或按文件夹惰性统计。
+- **N-3 systemd 资源上限与 `max_conns_total` 不一致**：`systemd/cmail.service` 的 `TasksMax=1024`，但 `validateConfig` 允许 `max_conns_total` 到 2048。配置超过 1024 时 fork 会被 systemd 拒绝（代码会优雅回退：`main.c:430` `pid<0` → release+close），不崩溃，但配置值与实际可用并发不符。建议二者对齐或文档说明。
+- **N-4 垃圾邮件分类的同步阻塞与放大**：`spam_classify` 在 SMTP 子进程里同步等待 API（默认 5s）。未认证 MX 会话并发建连可放大对 spam API 的请求量（若 API 按次计费需注意）。受 `max_conn_per_ip`/`max_conns_total` 部分限制。建议评估异步投递或对 API 调用做全局速率限制。
+- **N-5 `config.c:161` 的 32 位可移植性**：`1024L * 1024 * 1024 * 1024`（T 单位）在 32 位 `long` 上会溢出为 0（64 位 Linux 正常）。目标平台是 64 位，不影响现状，但若将来支持 32 位需用 `int64` 常量。
+- **N-6 退信也受配额限制**：`outbound.c:183` 把 `cfg->mailbox_quota` 传给退信投递。邮箱已满的用户收不到退信/配额告警。建议退信投递豁免配额（或仅按软限制）。
 
 ---
 
-## 补充实证（2026-12-04）
+## 四、确认良好的部分
 
-**root 拒绝的动态验证完成**：在 rj103 上以 `sudo ./cmaild` 与 `sudo ./cmailweb` 实际运行，两个二进制均立即退出并打印预期拒绝信息（"refusing to run as root …" / "refusing to run as root — use the systemd user service"）——静态核对的 root 拒绝行为得到运行时实证，上一轮"唯一未做动态验证"事项闭环。
+- **历史修复全部存活、无回归**：`app_tok` 夹紧（imap.c）、`parse_seqset` 夹紧、`cap_total`、DATA 64KB 行缓冲、`MAX_ACTIVE_CONNS_CAP` 夹紧均抽查在场；`dns.c`/`dkim.c` 本轮未改动，其 DNS 应答校验与 DKIM 单时间戳修复保持有效。
+- **连接表重构正确**：`main.c:255` `calloc(g_max_total)`，`:253` 夹紧到 `[1,2048]`，`:420` 在 `g_child_n >= g_max_total` 时拒绝——替代了旧固定数组，消除了越界。
+- **配额落地完整且 fail 语义正确**：SMTP RCPT 预检（452）、DATA 后 `maildir_deliver` 返回 `-2`（452）、IMAP APPEND（`NO Mailbox is full`）、IMAP COPY（跳过超限项）；`maildir_deliver` 的配额闸门返回 `-2` 而非常规 `-1`，调用方区分处理。
+- **Web 证书管理安全**：`/config/cert` 有 CSRF 校验、`tls.X509KeyPair` 校验证书/私钥匹配、`os.WriteFile` 权限 0644/0600、tmp+rename 原子替换 + `.bak` 审计、CA 签发证书不自动覆盖；日志写入 `r.RemoteAddr` 便于审计。
+- **配置表单防护**：`applyConfigForm` 强制 `POP3Port/IMAPPort=0`（防伪造请求）；`validateConfig` 校验端口冲突、`spam_api_url` 前缀、`spam_api_timeout` 1–60、`mailbox_quota` 格式（`parseQuotaBytes` 带溢出检查）、`max_conns_total` 1–2048 等。
+- **无命令注入 / XSS / 会话问题**：`exec.Command` 全程用参数数组（无 shell）；模板仅对 `CSRF` 字段用 `template.HTML`（值由 `randomHex` 生成）；`validUsername` 用正则 + 拒绝 `..`。
+- **spam.c 其他资源管理正确**：cJSON 树、`body`、`SSL*`/`SSL_CTX*`、`Buf resp` 在所有分支（URL 解析失败、连接失败、TLS 失败、写失败、解析失败）均正确释放；响应读取限 1MB，防超大应答。
+
+---
+
+## 五、修复优先级
+
+| 优先级 | 项 | 说明 |
+|--------|-----|------|
+| 立即 | **M-1** | 栈越界读，约 3 行代码（增大缓冲 + 检查返回值），并加一致性检查到 `auth` |
+| 短期 | L-1 | 一行文本修正 |
+| 短期 | L-2 | `config_load` 加一行夹紧 |
+| 短期 | L-3 | 删除 4 行调试输出 |
+| 择期 | N-1 / N-2 | 大邮箱性能，视实际负载评估 |
+
+**建议补充的回归测试**：① `spam_api_url` 取 511 字符时 `spam_classify` 不越界（ASan 下跑一次真实分类请求）；② `spam_api_timeout:0` 的 config 能正常启动且分类有界超时；③ IMAP `NOOP` 在 1000+ 封邮箱上的耗时基线。
+
+---
+
+## 附：审核说明
+
+本地为 Windows/MinGW 环境，未在 rj103 上做动态流量测试；结论基于静态通读 + 对 M-1 的本地最小复现（ASan）。历史修复存活为抽样 grep 核对。报告未覆盖 README/LICENSE/THIRD-PARTY-NOTICES 等纯文档改动。
