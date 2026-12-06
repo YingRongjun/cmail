@@ -415,7 +415,7 @@
     keyShown = false;
     keyTa.style.display = 'none';
     document.getElementById('keyState').textContent = '已隐藏';
-    fetch('cert').then(function (r) { return r.json(); }).then(function (j) {
+    fetch('/config/cert').then(function (r) { return r.json(); }).then(function (j) {
       renderCertSummary(j);
       certTa.value = j.cert_pem || '';
       keyTa.value = j.key_pem || '';
@@ -437,7 +437,7 @@
     var body = new URLSearchParams({
       _csrf: csrfVal, cert_pem: certTa.value, key_pem: keyTa.value
     });
-    fetch('cert', { method: 'POST',
+    fetch('/config/cert', { method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString() })
       .then(function (r) { return r.json(); })
