@@ -78,7 +78,7 @@ typedef struct {
      * and the whole-daemon cap; defaults 8 / 64 */
     int  max_conn_per_ip;
     int  max_conns_total;
-    int  mailbox_quota;      /* per-user mailbox cap in bytes, 0 = unlimited */
+    long mailbox_quota;      /* per-user mailbox cap in bytes, 0 = unlimited */
     /* outbound direct-to-MX delivery + DKIM signing */
     char dkim_selector[64];
     char dkim_key[512];

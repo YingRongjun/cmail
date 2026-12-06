@@ -54,7 +54,7 @@
         <input type="text" name="data_dir" value="{{.Cfg.DataDir}}">
         <label>users_file — 用户数据库路径</label>
         <input type="text" name="users_file" value="{{.Cfg.UsersFile}}">
-        <label>mailbox_quota — 单用户邮箱配额(字节,0=不限;例 1073741824=1GB)</label>
+        <label>mailbox_quota — 单用户邮箱配额(0=不限;支持 K/M/G/T 后缀,如 5G、512M)</label>
         <input type="number" name="mailbox_quota" min="0" value="{{.Cfg.MailboxQuota}}">
       </div>
     </div>

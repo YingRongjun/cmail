@@ -89,7 +89,7 @@ type Config struct {
 	// and the whole-daemon cap; defaults 8 / 64
 	MaxConnPerIP  int `json:"max_conn_per_ip"`
 	MaxConnsTotal int `json:"max_conns_total"`
-	MailboxQuota  int `json:"mailbox_quota"`
+	MailboxQuota  int64 `json:"mailbox_quota"`
 	// DKIM signing (outbound); the C daemon reads these from config.json.
 	// Kept here so web saves round-trip the fields instead of dropping them.
 	DkimSelector string `json:"dkim_selector"`
@@ -242,6 +242,34 @@ func formTab(r *http.Request) string {
 		}
 	}
 	return t
+}
+
+// parseQuotaBytes accepts plain byte counts and K/M/G/T suffixed forms
+// ("500K", "5M", "2G", "1T", "5GB" — case-insensitive, optional B).
+// Returns (bytes, true) on success.
+func parseQuotaBytes(v string) (int64, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, true
+	}
+	u := strings.ToUpper(v)
+	mult := int64(1)
+	num := strings.TrimSuffix(u, "B")
+	switch {
+	case strings.HasSuffix(num, "T"):
+		mult, num = int64(1024)*1024*1024*1024, strings.TrimSuffix(num, "T")
+	case strings.HasSuffix(num, "G"):
+		mult, num = int64(1024)*1024*1024, strings.TrimSuffix(num, "G")
+	case strings.HasSuffix(num, "M"):
+		mult, num = int64(1024)*1024, strings.TrimSuffix(num, "M")
+	case strings.HasSuffix(num, "K"):
+		mult, num = int64(1024), strings.TrimSuffix(num, "K")
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+	if err != nil || n < 0 || (n != 0 && n > (int64(1)<<62)/mult) {
+		return 0, false
+	}
+	return n * mult, true
 }
 
 func validateConfig(cfg Config) []string {
@@ -969,10 +997,10 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setIntChecked("imaps_port", &cfg.IMAPSPort)
 	setIntChecked("auth_fail_max", &cfg.AuthFailMax)
 	setIntChecked("auth_fail_window", &cfg.AuthFailWindow)
-	if v := r.FormValue("mailbox_quota"); v != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
-			cfg.MailboxQuota = n
-		}
+	if n, ok := parseQuotaBytes(r.FormValue("mailbox_quota")); ok {
+		cfg.MailboxQuota = n
+	} else if r.FormValue("mailbox_quota") != "" {
+		*errs = append(*errs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
 	}
 	setIntChecked("web_session_ttl", &cfg.WebSessionTTL)
 	setIntChecked("max_conn_per_ip", &cfg.MaxConnPerIP)

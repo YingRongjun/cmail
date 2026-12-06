@@ -177,7 +177,7 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "max_conn_per_ip": 20,
     "max_conns_total": 128,
     "web_session_ttl": 28800,
-    "mailbox_quota":   0,                     // 单用户邮箱配额字节;0=不限;例 1073741824=1GB
+    "mailbox_quota":   0,                     // 单用户邮箱配额字节;0=不限;手写支持 K/M/G/T 后缀(如 "5G")
     "greylist":        0,
     "spam_filter":     0,
     "spam_api_url":    "",                       // OpenAI 兼容端点

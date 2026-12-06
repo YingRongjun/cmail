@@ -140,7 +140,32 @@ int config_load(const char *path, Config *cfg)
     cfg_int(&cfg->web_session_ttl,   root, "web_session_ttl");
     cfg_int(&cfg->max_conn_per_ip,   root, "max_conn_per_ip");
     cfg_int(&cfg->max_conns_total,   root, "max_conns_total");
-    cfg_int(&cfg->mailbox_quota,     root, "mailbox_quota");
+    /* mailbox_quota: plain byte count, or K/M/G/T suffixed string
+     * ("512K", "5M", "2G", "1T", "5GB" — case-insensitive, optional B) */
+    {
+        cJSON *q = cJSON_GetObjectItem(root, "mailbox_quota");
+        cfg->mailbox_quota = 0;
+        if (q && cJSON_IsNumber(q)) {
+            cfg->mailbox_quota = (long)q->valuedouble;
+        } else if (q && cJSON_IsString(q) && q->valuestring) {
+            char *end;
+            double v = strtod(q->valuestring, &end);
+            long mult = 1;
+            while (*end == ' ')
+                end++;
+            switch (toupper((unsigned char)*end)) {
+            case 'T': mult = 1024L * 1024 * 1024 * 1024; end++; break;
+            case 'G': mult = 1024L * 1024 * 1024; end++; break;
+            case 'M': mult = 1024L * 1024; end++; break;
+            case 'K': mult = 1024L; end++; break;
+            case 'B': break;              /* plain bytes, optional suffix */
+            default: break;
+            }
+            if (*end == 'B' || *end == 'b')
+                end++;
+            cfg->mailbox_quota = (long)(v * (double)mult);
+        }
+    }
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
     cfg_int(&cfg->greylist,      root, "greylist");
