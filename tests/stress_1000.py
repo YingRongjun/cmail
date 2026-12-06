@@ -23,7 +23,7 @@ import threading
 import time
 
 HOST = "127.0.0.1"
-IMAPS, POP3S, SMTPS = 1465, 1995, 465
+IMAPS, POP3S, SMTPS = 1993, 1995, 1465
 POLL_SECONDS = int(sys.argv[1]) if len(sys.argv) > 1 else 120
 USER, PASS = "alice", "alicepw1"
 DOMAIN = "newdomain.test"          # isolated instance domain
@@ -121,13 +121,16 @@ def smtp_deliver(tag):
         f = s.makefile("rb")
         f.readline()
 
-        def cmd(line, want):
+        def cmd(line, want, multiline=False):
             s.sendall(line.encode() + b"\r\n")
             ln = f.readline()
+            if multiline:
+                while ln[3:4] == b"-":     # "250-..." continuation lines
+                    ln = f.readline()
             if not ln.startswith(str(want).encode()):
                 raise RuntimeError(ln.decode(errors="replace")[:60])
 
-        cmd("EHLO stress", 250)
+        cmd("EHLO stress", 250, multiline=True)
         cmd("MAIL FROM:<stress@" + DOMAIN + ">", 250)
         cmd("RCPT TO:<alice@" + DOMAIN + ">", 250)
         cmd("DATA", 354)
@@ -208,7 +211,7 @@ def main():
         if ok:
             lat_update("herd", time.time() - t0)
 
-    ts = [threading.Thread(target=herd_one) for _ in range(n)]
+    ts = [threading.Thread(target=herd_one, daemon=True) for _ in range(n)]
     t0 = time.time()
     for t in ts:
         t.start()
