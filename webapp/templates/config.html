@@ -225,19 +225,21 @@
 
 <!-- ---- TLS 证书管理对话框(水平垂直居中) ---- -->
 <div id="certOverlay" class="dns-overlay" style="display:none">
-  <div class="dns-dialog" style="max-width:760px">
+  <div class="dns-dialog" style="max-width:920px">
     <h3>TLS 证书</h3>
     <div id="certSummary" class="muted">加载中…</div>
     <div id="certWarn" class="flash bad" style="display:none;margin:10px 0 0;max-width:none"></div>
     <div id="certMsg" class="flash ok" style="display:none;margin:10px 0 0;max-width:none"></div>
-    <label>服务器证书(PEM;CA 签发请按 叶证书 → 中间链 顺序拼接)</label>
-    <textarea id="certPem" rows="10" class="mono" style="width:100%" spellcheck="false"></textarea>
-    <label>私钥(PEM;与证书必须配对)</label>
-    <div class="row" style="margin:0">
-      <button type="button" class="gray small" id="keyToggle">查看/编辑私钥</button>
-      <span class="muted" id="keyState">已隐藏</span>
+    <div style="display:flex;gap:14px">
+      <div style="flex:1;min-width:0">
+        <label>服务器证书(PEM;CA 签发请按 叶证书 → 中间链 顺序拼接)</label>
+        <textarea id="certPem" rows="14" class="mono" style="width:100%" spellcheck="false"></textarea>
+      </div>
+      <div style="flex:1;min-width:0">
+        <label>私钥(PEM;与证书必须配对)</label>
+        <textarea id="keyPem" rows="14" class="mono" style="width:100%" spellcheck="false"></textarea>
+      </div>
     </div>
-    <textarea id="keyPem" rows="10" class="mono" style="width:100%;display:none" spellcheck="false"></textarea>
     <div class="row" style="justify-content:flex-end;margin-top:14px">
       <button type="button" class="gray" id="certClose">关闭</button>
       <button type="button" id="certSave">保存证书</button>
@@ -367,7 +369,6 @@
   var csrfVal = (document.querySelector('input[name="_csrf"]') || {}).value || '';
   var certTa = document.getElementById('certPem');
   var keyTa = document.getElementById('keyPem');
-  var keyShown = false;
   function certFlash(text, bad) {
     var el = document.getElementById(bad ? 'certWarn' : 'certMsg');
     var other = document.getElementById(bad ? 'certMsg' : 'certWarn');
@@ -410,9 +411,6 @@
     document.getElementById('certMsg').style.display = 'none';
     document.getElementById('certWarn').style.display = 'none';
     document.getElementById('certOverlay').style.display = 'flex';
-    keyShown = false;
-    keyTa.style.display = 'none';
-    document.getElementById('keyState').textContent = '已隐藏';
     fetch('/config/cert').then(function (r) { return r.json(); }).then(function (j) {
       renderCertSummary(j);
       certTa.value = j.cert_pem || '';
@@ -424,12 +422,6 @@
   document.getElementById('certBtn').addEventListener('click', openCertDialog);
   document.getElementById('certClose').addEventListener('click', function () {
     document.getElementById('certOverlay').style.display = 'none';
-  });
-  document.getElementById('keyToggle').addEventListener('click', function () {
-    keyShown = !keyShown;
-    keyTa.style.display = keyShown ? 'block' : 'none';
-    document.getElementById('keyState').textContent =
-      keyShown ? '可见(请勿在共享屏幕时展示)' : '已隐藏';
   });
   document.getElementById('certSave').addEventListener('click', function () {
     var body = new URLSearchParams({
