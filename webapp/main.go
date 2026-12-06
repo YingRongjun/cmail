@@ -89,7 +89,7 @@ type Config struct {
 	// and the whole-daemon cap; defaults 8 / 64
 	MaxConnPerIP  int `json:"max_conn_per_ip"`
 	MaxConnsTotal int `json:"max_conns_total"`
-	MailboxQuota  string `json:"mailbox_quota"` // 保留用户输入(如 "5G");空 = 不限
+	MailboxQuota  QuotaStr `json:"mailbox_quota"` // 保留原样(如 "5G" 或数字);空 = 不限
 	// DKIM signing (outbound); the C daemon reads these from config.json.
 	// Kept here so web saves round-trip the fields instead of dropping them.
 	DkimSelector string `json:"dkim_selector"`
@@ -247,6 +247,19 @@ func formTab(r *http.Request) string {
 // parseQuotaBytes accepts plain byte counts and K/M/G/T suffixed forms
 // ("500K", "5M", "2G", "1T", "5GB" — case-insensitive, optional B).
 // Returns (bytes, true) on success.
+// QuotaStr tolerates both string and number forms in config.json: the
+// mailbox_quota field historically stored plain numbers (older webapp
+// builds) and now stores human-readable text ("5G") — JSON unmarshalling
+// must accept both or the whole config load fails.
+type QuotaStr string
+
+func (q *QuotaStr) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	s = strings.Trim(s, "\"")
+	*q = QuotaStr(s)
+	return nil
+}
+
 func parseQuotaBytes(v string) (int64, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -310,7 +323,7 @@ func validateConfig(cfg Config) []string {
 		probs = append(probs, "max_conn_per_ip 必须在 1-256 之间")
 	}
 	if cfg.MailboxQuota != "" {
-		if _, ok := parseQuotaBytes(cfg.MailboxQuota); !ok {
+		if _, ok := parseQuotaBytes(string(cfg.MailboxQuota)); !ok {
 			probs = append(probs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
 		}
 	}
@@ -1004,7 +1017,7 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 		if _, ok := parseQuotaBytes(v); !ok {
 			*errs = append(*errs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
 		} else {
-			cfg.MailboxQuota = v
+			cfg.MailboxQuota = QuotaStr(v)
 		}
 	}
 	setIntChecked("web_session_ttl", &cfg.WebSessionTTL)
