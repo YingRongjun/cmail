@@ -2671,6 +2671,16 @@ void imap_serve(int fd, const Config *cfg, int implicit_tls)
             continue;
         }
         str_upper(name);
+        /* command trace: makes client-sync problems diagnosable from the
+         * journal alone (which commands each session actually issues).
+         * LOGIN/AUTHENTICATE arguments are credentials — never logged. */
+        if (strcmp(name, "LOGIN") && strcmp(name, "AUTHENTICATE"))
+            log_msg(LOG_DEBUG, "imap: %s cmd %s %s %.200s",
+                    s.user[0] ? s.user : "(pre-auth)", tag, name,
+                    pc.len > pc.pos ? pc.s + pc.pos : "");
+        else
+            log_msg(LOG_DEBUG, "imap: %s cmd %s %s",
+                    s.user[0] ? s.user : "(pre-auth)", tag, name);
 
         if (!strcmp(name, "CAPABILITY")) {
             char caps2[256];
@@ -2678,6 +2688,63 @@ void imap_serve(int fd, const Config *cfg, int implicit_tls)
             write_fmt(fd, "* CAPABILITY %s\r\n%s OK CAPABILITY completed\r\n",
                       caps2, tag);
         } else if (!strcmp(name, "NOOP")) {
+            /* RFC 3501 5.4: NOOP is the vehicle for pending untagged
+             * responses. Clients that hold a long session with NOOP
+             * keepalives (Outlook without IDLE) rely on it to notice
+             * new or removed mail without a re-SELECT. Diff the selected
+             * mailbox against the session view: report vanished messages
+             * as EXPUNGE (highest sequence first) and growth as
+             * EXISTS/RECENT. */
+            if (s.state == 2 && !s.readonly) {
+                MailMsg *msgs = NULL;
+                int nn = 0;
+                if (maildir_scan_ex(s.maildir, &msgs, &nn, 0, NULL, NULL) == 0) {
+                    int gone = 0, added = 0;
+                    for (int i = 0; i < s.nmsgs; i++) {
+                        int found = 0;
+                        for (int j = 0; j < nn; j++)
+                            if (!strcmp(msgs[j].base, s.msgs[i].base)) {
+                                found = 1;
+                                break;
+                            }
+                        if (!found)
+                            gone++;
+                    }
+                    for (int j = 0; j < nn; j++) {
+                        int found = 0;
+                        for (int i = 0; i < s.nmsgs; i++)
+                            if (!strcmp(msgs[i].base, s.msgs[j].base)) {
+                                found = 1;
+                                break;
+                            }
+                        if (!found)
+                            added++;
+                    }
+                    if (gone || added) {
+                        for (int i = s.nmsgs - 1; i >= 0; i--) {
+                            int found = 0;
+                            for (int j = 0; j < nn; j++)
+                                if (!strcmp(msgs[j].base, s.msgs[i].base)) {
+                                    found = 1;
+                                    break;
+                                }
+                            if (!found)
+                                write_fmt(s.fd, "* %d EXPUNGE\r\n", i + 1);
+                        }
+                        int rec = 0;
+                        for (int j = 0; j < nn; j++)
+                            if (msgs[j].recent)
+                                rec++;
+                        write_fmt(s.fd, "* %d EXISTS\r\n", nn);
+                        write_fmt(s.fd, "* %d RECENT\r\n", rec);
+                        maildir_free_msgs(s.msgs);
+                        s.msgs = msgs;
+                        s.nmsgs = nn;
+                    } else {
+                        maildir_free_msgs(msgs);
+                    }
+                }
+            }
             write_fmt(fd, "%s OK NOOP completed\r\n", tag);
         } else if (!strcmp(name, "LOGOUT")) {
             write_fmt(fd, "* BYE cmail IMAP server logging out\r\n");
