@@ -385,28 +385,26 @@
       el.textContent = '已配置的证书无法解析,请重新粘贴正确的 PEM';
       return;
     }
-    var el2 = function (t, c) {
-      var s = document.createElement('span');
-      s.textContent = t;
-      if (c) s.className = c;
-      return s;
-    };
+    /* 每项一行,纯文本,无外框 */
     el.textContent = '';
-    el.appendChild(el2('CN: '));
-    el.appendChild(el2(j.subject, 'mono'));
-    if (j.san && j.san.length) {
-      el.appendChild(el2(' · SAN: '));
-      el.appendChild(el2(j.san.join(', '), 'mono'));
-    }
-    el.appendChild(el2(' · 签发者: ' + j.issuer + ' · 有效期至 ' + j.notafter + ' · '));
+    el.style.lineHeight = '1.9';
     var days = j.days_left;
-    var cls = days < 0 ? 'badge off' : days < 7 ? 'badge off' :
-              days < 30 ? 'badge' : 'badge on';
-    var label = days < 0 ? '已过期 ' + (-days) + ' 天' : '剩余 ' + days + ' 天';
-    el.appendChild(el2(label, cls));
-    el.appendChild(el2(j.ca_signed ? ' · CA 签发' : ' · 自签名'));
-    if (j.ca_signed)
-      el.appendChild(el2('(改域名不会覆盖,需自行续期)'));
+    var daysText = days < 0 ? '已过期 ' + (-days) + ' 天' : '剩余 ' + days + ' 天';
+    var daysColor = days < 7 ? '#c0392b' : days < 30 ? '#b08800' : '';
+    function line(label, value, valueColor) {
+      var d = document.createElement('div');
+      d.appendChild(document.createTextNode(label));
+      var v = document.createElement('span');
+      v.textContent = value;
+      if (valueColor) v.style.color = valueColor;
+      d.appendChild(v);
+      el.appendChild(d);
+    }
+    line('CN: ', j.subject);
+    line('SAN: ', (j.san && j.san.length) ? j.san.join(', ') : '(无)');
+    line('签发者: ', j.issuer);
+    line('有效期至: ', j.notafter + '（' + daysText + '）', daysColor);
+    line('类型: ', j.ca_signed ? 'CA 签发（改域名不会自动覆盖，需自行续期）' : '自签名');
   }
   function openCertDialog() {
     document.getElementById('certMsg').style.display = 'none';
