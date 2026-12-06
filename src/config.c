@@ -150,6 +150,14 @@ int config_load(const char *path, Config *cfg)
     cfg_str(cfg->server_ip,      sizeof cfg->server_ip,      root, "server_ip");
     cJSON_Delete(root);
     free(content);
+
+    /* hostname may be left empty: derive "mail.<domain>" so the EHLO /
+     * greeting / Received identity always matches the DNS guide. An
+     * explicitly configured hostname wins (non-empty entries untouched). */
+    if (cfg->hostname[0] == 0 && cfg->domain[0] &&
+        (size_t)snprintf(cfg->hostname, sizeof cfg->hostname, "mail.%s",
+                         cfg->domain) >= sizeof cfg->hostname)
+        log_msg(LOG_ERROR, "config: derived hostname truncated");
     return 0;
 }
 

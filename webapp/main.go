@@ -163,6 +163,12 @@ func (a *App) loadConfig() (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig(), fmt.Errorf("config.json 解析失败: %v", err)
 	}
+	// hostname may be left empty: derive "mail.<domain>" so the EHLO /
+	// greeting / Received identity always matches the DNS guide (the C
+	// daemon applies the same rule in config_load). Explicit wins.
+	if strings.TrimSpace(cfg.Hostname) == "" && strings.TrimSpace(cfg.Domain) != "" {
+		cfg.Hostname = "mail." + strings.TrimSpace(cfg.Domain)
+	}
 	return cfg, nil
 }
 
@@ -238,9 +244,8 @@ func formTab(r *http.Request) string {
 
 func validateConfig(cfg Config) []string {
 	var probs []string
-	if strings.TrimSpace(cfg.Hostname) == "" {
-		probs = append(probs, "hostname 不能为空")
-	}
+	// hostname is optional: an empty value derives "mail.<domain>" at load
+	// time in both the daemon and the web UI, so allow saving it empty
 	if strings.TrimSpace(cfg.Domain) == "" {
 		probs = append(probs, "domain 不能为空")
 	}

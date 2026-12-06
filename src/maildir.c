@@ -855,7 +855,7 @@ int maildir_expunge_base(const char *md, const char *base)
         snprintf(tag, sizeof tag, "INBOX");
     }
 
-    char rroot[1300], rdir[1400];
+    char rroot[1300], rdir[1600];
     snprintf(rroot, sizeof rroot, "%s/.retention", user_root);
     if (mkdir(rroot, 0700) != 0 && errno != EEXIST)
         return -1;
@@ -864,7 +864,7 @@ int maildir_expunge_base(const char *md, const char *base)
         return -1;
     const char *fn = strrchr(found, '/');
     fn = fn ? fn + 1 : found;
-    char dst[2800];
+    char dst[3200];
     snprintf(dst, sizeof dst, "%s/%ld_%s", rdir, (long)time(NULL), fn);
     if (rename(found, dst) != 0)
         return -1;

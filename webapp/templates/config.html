@@ -33,8 +33,8 @@
     <input type="hidden" name="tab" value="basic">
     <div class="grid">
       <div>
-        <label>hostname — 主机名(问候语 / Received 头)</label>
-        <input type="text" name="hostname" value="{{.Cfg.Hostname}}">
+        <label>hostname — 主机名(问候语 / Received 头;留空自动使用 mail.&lt;域名&gt;)</label>
+        <input type="text" name="hostname" value="{{.Cfg.Hostname}}" placeholder="留空 = mail.&lt;域名&gt;">
         <label>domain — 本邮件域</label>
         <input type="text" name="domain" value="{{.Cfg.Domain}}">
         <button type="button" class="gray" id="dnsGuideBtn">域名解析设置指南</button>
@@ -288,6 +288,24 @@
   if (glHelpClose) glHelpClose.addEventListener('click', function () {
     document.getElementById('greylistOverlay').style.display = 'none';
   });
+
+  /* ---- hostname 自动跟随 domain:空值或仍等于旧派生值才跟随,手改尊重 ---- */
+  var domEl = document.querySelector('#tab-basic input[name="domain"]');
+  var hostEl = document.querySelector('#tab-basic input[name="hostname"]');
+  if (domEl && hostEl) {
+    var prevDom = domEl.value.trim();
+    function followDomain() {
+      var d = domEl.value.trim();
+      if (!d) { prevDom = d; return; }
+      var h = hostEl.value.trim();
+      if (h === '' || h === 'mail.' + prevDom)
+        hostEl.value = 'mail.' + d;
+      prevDom = d;
+    }
+    domEl.addEventListener('input', followDomain);
+    if (hostEl.value.trim() === '' && prevDom)
+      hostEl.value = 'mail.' + prevDom;
+  }
 
   /* ---- 保存确认:自定义居中对话框(不用原生 confirm) ---- */
   var pendingForm = null;
