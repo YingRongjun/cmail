@@ -32,6 +32,7 @@
  *   "spam_api_key":    "",            bearer token, if the API needs one
  *   "spam_api_model":  "laya",        model id at the API
  *   "spam_api_timeout": 5,            seconds; failures deliver to INBOX
+ *   "server_ip":       "",            邮箱服务器公网 IP (DNS guide prefill)
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
  *   "web_admin_salt":  "",
  *   "web_admin_sha256": ""
@@ -79,6 +80,7 @@ void config_defaults(Config *cfg)
     cfg->spam_api_key[0]    = 0;
     snprintf(cfg->spam_api_model, sizeof cfg->spam_api_model, "laya");
     cfg->spam_api_timeout = 5;
+    cfg->server_ip[0]   = 0;    /* 邮箱服务器公网 IP, DNS 指南预填用 */
 }
 
 static void cfg_str(char *dst, size_t cap, const cJSON *root, const char *key)
@@ -145,6 +147,7 @@ int config_load(const char *path, Config *cfg)
     cfg_str(cfg->spam_api_key,   sizeof cfg->spam_api_key,   root, "spam_api_key");
     cfg_str(cfg->spam_api_model, sizeof cfg->spam_api_model, root, "spam_api_model");
     cfg_int(&cfg->spam_api_timeout, root, "spam_api_timeout");
+    cfg_str(cfg->server_ip,      sizeof cfg->server_ip,      root, "server_ip");
     cJSON_Delete(root);
     free(content);
     return 0;
@@ -221,6 +224,7 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddStringToObject(root, "spam_api_key",   cfg->spam_api_key);
     cJSON_AddStringToObject(root, "spam_api_model", cfg->spam_api_model);
     cJSON_AddNumberToObject(root, "spam_api_timeout", (double)cfg->spam_api_timeout);
+    cJSON_AddStringToObject(root, "server_ip",        cfg->server_ip);
 
     char *s = cJSON_Print(root); /* pretty-printed, malloc'd */
     int rc = s ? file_write_atomic(path, s, strlen(s)) : -1;

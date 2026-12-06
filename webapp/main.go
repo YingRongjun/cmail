@@ -102,6 +102,8 @@ type Config struct {
 	SpamApiKey      string `json:"spam_api_key"`
 	SpamApiModel    string `json:"spam_api_model"`
 	SpamApiTimeout  int    `json:"spam_api_timeout"`
+	// 邮箱服务器公网 IP — DNS guide prefill only
+	ServerIp string `json:"server_ip"`
 }
 
 func defaultConfig() Config {
@@ -136,6 +138,7 @@ func defaultConfig() Config {
 		SpamFilter:     0, // opt-in (G-4)
 		SpamApiModel:   "laya",
 		SpamApiTimeout: 5,
+		ServerIp:       "",
 	}
 }
 
@@ -287,6 +290,12 @@ func validateConfig(cfg Config) []string {
 	}
 	if cfg.SpamApiTimeout < 1 || cfg.SpamApiTimeout > 60 {
 		probs = append(probs, "spam_api_timeout 必须在 1-60 秒之间")
+	}
+	if cfg.ServerIp != "" {
+		ip := net.ParseIP(strings.TrimSpace(cfg.ServerIp))
+		if ip == nil || ip.To4() == nil {
+			probs = append(probs, "server_ip 必须是合法的 IPv4 地址(或留空)")
+		}
 	}
 	if cfg.MaxConnsTotal < cfg.MaxConnPerIP {
 		probs = append(probs, "max_conns_total 不能小于 max_conn_per_ip")
@@ -746,6 +755,7 @@ type Page struct {
 	Journal    string
 	Ports      []PortState
 	DkimTxt    string // DNS TXT value for the setup guide ("" if no key)
+	ServerIp   string // 邮箱服务器公网 IP (DNS guide prefill)
 	User       string
 }
 
@@ -869,6 +879,7 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 		Title: "配置参数", Active: "config", Msg: msg, FlashErr: ferr,
 		Status: a.serviceStatus(), CSRF: csrfField(tok), Cfg: cfg,
 		Ports: a.portStates(cfg), DkimTxt: dkimTxtRecord(cfg.DkimKey),
+		ServerIp: cfg.ServerIp,
 	}
 	if err != nil {
 		page.CfgErr = err.Error()
@@ -958,6 +969,7 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setStr("spam_api_url", &cfg.SpamApiUrl)
 	setStr("spam_api_key", &cfg.SpamApiKey)
 	setStr("spam_api_model", &cfg.SpamApiModel)
+	setStr("server_ip", &cfg.ServerIp)
 	// plaintext client ports are not accepted from the form and are forced
 	// to 0, whatever a crafted request may contain
 	cfg.POP3Port = 0

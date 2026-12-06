@@ -40,6 +40,8 @@
         <button type="button" class="gray" id="dnsGuideBtn">域名解析设置指南</button>
         <label>listen_addr — 监听地址(IP)</label>
         <input type="text" name="listen_addr" value="{{.Cfg.ListenAddr}}">
+        <label>server_ip — 邮箱服务器 IP 地址(公网,用于域名解析指南预填)</label>
+        <input type="text" name="server_ip" value="{{.Cfg.ServerIp}}" placeholder="例如 183.193.52.106">
         <label>verbose — 日志级别(1=调试 0=信息)</label>
         <select name="verbose">
           <option value="1" {{if eq .Cfg.Verbose 1}}selected{{end}}>1(调试)</option>
@@ -90,11 +92,17 @@
     <input type="hidden" name="tab" value="security">
     <div class="grid">
       <div>
-        <label>greylist — 灰名单开关(1=启用 MX 入站灰名单,0=关闭)</label>
-        <select name="greylist">
-          <option value="1" {{if eq .Cfg.Greylist 1}}selected{{end}}>1(启用)</option>
-          <option value="0" {{if eq .Cfg.Greylist 0}}selected{{end}}>0(关闭)</option>
-        </select>
+        <label>greylist — 灰名单开关(仅 MX 入站生效,认证出站不受影响)</label>
+        <div class="switch-row">
+          <label class="switch">
+            <input type="checkbox" id="greylistSwitch" name="greylist_switch" value="1"
+                   {{if eq .Cfg.Greylist 1}}checked{{end}}>
+            <span class="slider"></span>
+          </label>
+          <span class="switch-label" id="greylistStateText">{{if eq .Cfg.Greylist 1}}已开启{{else}}已关闭{{end}}</span>
+          <button type="button" class="copybtn helpbtn" id="greylistHelpBtn" title="灰名单使用原理与限制"><span class="help-ic"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.92 6.085h.01a.751.751 0 1 1-1.342.67c-.428-.839-1.145-1.444-2.123-1.444-1.095 0-1.955.828-1.955 1.899 0 .797.505 1.378 1.29 1.716.338.145.716.247 1.07.345.738.203 1.47.445 1.985 1.023.503.565.678 1.297.678 2.126v.05c0 .026-.004.052-.004.078a2.998 2.998 0 0 1-1.46 2.422A6.503 6.503 0 0 0 8 14.5a6.5 6.5 0 0 0 6.5-6.5A6.502 6.502 0 0 0 8 1.5Zm-.525 7.645a.75.75 0 0 1-.525-.204l-.002-.001a.75.75 0 1 1 1.05-1.073l.001.002a.75.75 0 0 1-.524 1.276Z"></path></svg></span> 帮助</button>
+        </div>
+        <input type="hidden" name="greylist" id="greylistVal" value="{{.Cfg.Greylist}}">
         <label>auth_fail_max — 认证失败限速:窗口内允许的失败次数(0=关闭)</label>
         <input type="number" name="auth_fail_max" value="{{.Cfg.AuthFailMax}}">
         <label>auth_fail_window — 统计窗口(秒)</label>
@@ -189,8 +197,36 @@
   </div>
 </div>
 
+<!-- ---- 灰名单帮助对话框 ---- -->
+<div id="greylistOverlay" class="dns-overlay" style="display:none">
+  <div class="dns-dialog">
+    <h3>灰名单:使用原理与限制</h3>
+    <p><b>原理</b> — 利用「正规邮件服务器都会自动重试」这一行业约定:</p>
+    <p class="muted">
+      1. 首次出现的 <b>来源 IP(/24 网段) + 发件人 + 收件人</b> 三元组,先以 450 临时错误拒收;<br>
+      2. 正规服务器几分钟后自动重试,重试命中已记录的三元组 → 放行投递,并把该三元组加入白名单(此后 60 天内同三元组直接放行);<br>
+      3. 垃圾邮件群发器大多不重试、或每封信换 IP / 伪造三元组,因此被挡在门外。
+    </p>
+    <p><b>限制</b></p>
+    <p class="muted">
+      · 每个新三元组的第一封信延迟约 5-15 分钟(取决于对方服务器的重试间隔),急件可能迟到;<br>
+      · 不遵守重试规范的发件系统(个别老旧/自制服务器)的信件会收不到,可用 <code>cmailctl greylist allow &lt;IP或/24&gt;</code> 手工放行;<br>
+      · 白名单条目 60 天无来往自动过期;<br>
+      · 记录按 /24 网段聚合,同一网段的发件人共享条目;<br>
+      · 仅作用于 MX 25 端口的入站信;认证用户经 465 端口出站不受影响;<br>
+      · 灰名单自身存储异常时一律放行(fail-open),不会因灰名单本身丢信。
+    </p>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="gray" id="greylistHelpClose">关闭</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
+  var ICON_COPY = '<svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"></path><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"></path></svg>';
+  var ICON_CHECK = '<svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"></path></svg>';
+
   function activateTab(name) {
     document.querySelectorAll('.tab-pane').forEach(function (p) {
       p.classList.toggle('active', p.id === 'tab-' + name);
@@ -218,22 +254,31 @@
     syncSwitch();
   }
 
+  /* ---- 灰名单开关(switch) + 帮助按钮 ---- */
+  var gl = document.getElementById('greylistSwitch');
+  var glText = document.getElementById('greylistStateText');
+  var glVal = document.getElementById('greylistVal');
+  function syncGreylist() {
+    glVal.value = gl.checked ? '1' : '0';
+    glText.textContent = gl.checked ? '已开启' : '已关闭';
+  }
+  if (gl) {
+    gl.addEventListener('change', syncGreylist);
+    syncGreylist();
+  }
+  var glHelpBtn = document.getElementById('greylistHelpBtn');
+  if (glHelpBtn) glHelpBtn.addEventListener('click', function () {
+    document.getElementById('greylistOverlay').style.display = 'flex';
+  });
+  var glHelpClose = document.getElementById('greylistHelpClose');
+  if (glHelpClose) glHelpClose.addEventListener('click', function () {
+    document.getElementById('greylistOverlay').style.display = 'none';
+  });
+
   /* ---- DNS guide dialog ---- */
   function currentDomain() {
     var el = document.querySelector('#tab-basic input[name="domain"]');
     return (el && el.value.trim()) || '{{.Cfg.Domain}}';
-  }
-  function copyText(text, btn) {
-    var done = function () {
-      var old = btn.textContent;
-      btn.textContent = '✓';
-      setTimeout(function () { btn.textContent = old; }, 1000);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
-    } else {
-      fallbackCopy(text); done();
-    }
   }
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
@@ -243,6 +288,20 @@
     ta.select();
     try { document.execCommand('copy'); } catch (e) {}
     document.body.removeChild(ta);
+  }
+  function copyText(text, btn) {
+    var done = function () {
+      var ic = btn.querySelector('.cp-ic');
+      if (!ic) return;
+      ic.innerHTML = ICON_CHECK;
+      btn.classList.add('cp-done');
+      setTimeout(function () { ic.innerHTML = ICON_COPY; btn.classList.remove('cp-done'); }, 1000);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else {
+      fallbackCopy(text); done();
+    }
   }
   function copyRef(ref) {
     var el = document.getElementById(ref);
@@ -255,15 +314,29 @@
     var mxCell = document.getElementById('dnsMxVal');
     mxCell.textContent = 'mail.' + dom + '（优先级 10）';
     mxCell.closest('tr').querySelector('.copybtn').dataset.copy = 'mail.' + dom;
+    /* server_ip 联动:用「基本」tab 里填的 IP 预填 A / SPF 行(手动改过则尊重手改值) */
+    var ipEl = document.querySelector('#tab-basic input[name="server_ip"]');
+    var ip = (ipEl && ipEl.value.trim()) || '';
+    if (ip) {
+      var aVal = document.getElementById('dnsAVal');
+      var spfVal = document.getElementById('dnsSpfVal');
+      if (aVal && aVal.dataset.touched != '1') aVal.value = ip;
+      if (spfVal && spfVal.dataset.touched != '1') spfVal.value = 'v=spf1 mx ip4:' + ip + ' ~all';
+    }
     document.getElementById('dnsOverlay').style.display = 'flex';
   }
+  ['dnsAVal', 'dnsSpfVal'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('input', function () { el.dataset.touched = '1'; });
+  });
   var guideBtn = document.getElementById('dnsGuideBtn');
   if (guideBtn) guideBtn.addEventListener('click', openDnsGuide);
   var closeBtn = document.getElementById('dnsClose');
   if (closeBtn) closeBtn.addEventListener('click', function () {
     document.getElementById('dnsOverlay').style.display = 'none';
   });
-  document.querySelectorAll('.copybtn').forEach(function (btn) {
+  document.querySelectorAll('.copybtn[data-copy],.copybtn[data-copyref],.copybtn[data-copytext]').forEach(function (btn) {
+    btn.innerHTML = '<span class="cp-ic">' + ICON_COPY + '</span>';
     btn.addEventListener('click', function () {
       if (btn.dataset.copy) copyText(btn.dataset.copy, btn);
       else if (btn.dataset.copyref) copyText(copyRef(btn.dataset.copyref), btn);

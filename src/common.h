@@ -91,6 +91,9 @@ typedef struct {
     char spam_api_key[256];
     char spam_api_model[128];
     int  spam_api_timeout;             /* seconds */
+    /* 邮箱服务器公网 IP — only used to prefill the DNS-setup guide in the
+     * web admin; not read by the daemon itself */
+    char server_ip[64];
 } Config;
 
 void config_defaults(Config *cfg);

@@ -53,6 +53,14 @@ cfg["spam_api_timeout"] = 5
 cfg["dkim_key"] = os.path.join(CMAIL, "certs", "dkim.key")
 json.dump(cfg, open("config.json", "w"))
 
+# webadmin 凭据（python 内生成与解析，避免 bash 转义链）
+r = subprocess.run([os.path.join(CMAIL, "cmailctl"), "-c", "config.json",
+                    "webadmin"], capture_output=True, text=True)
+m = re.search(r"username:\s*(\S+)", r.stdout + r.stderr)
+wuser = m.group(1) if m else ""
+m = re.search(r"password:\s*(\S+)", r.stdout + r.stderr)
+wpass = m.group(1) if m else ""
+
 # start cmailweb on this instance
 web = subprocess.Popen([os.path.join(CMAIL, "cmailweb"), "-root", W,
                         "-addr", "127.0.0.1:%d" % PORT],
@@ -110,11 +118,16 @@ checks = {
     "DNS 对话框": "dnsOverlay" in b and "域名解析设置指南" in b,
     "MX 行(动态域名)": "mail.cftools.space" in b,
     "DKIM 行": "mail._domainkey" in b and "v=DKIM1" in b,
-    "radio 按钮": "radio-btn" in b and 'name="spam_filter" value="1"' in b,
+    "switch 控件": "spamSwitch" in b and "spamStateText" in b,
     "radio 选中当前值": "checked" in b,
     "复制按钮": b.count("copybtn") >= 8,
+    "复制图标 SVG": b.count("cp-ic") >= 3 and b.count('viewBox="0 0 16 16"') >= 3,
     "OpenAI 备注": "OpenAI" in b,
     "灰名单开关": 'name="greylist"' in b,
+    "灰名单 switch": "greylistSwitch" in b and "greylistStateText" in b,
+    "灰名单帮助按钮+弹窗": "greylistHelpBtn" in b and "greylistOverlay" in b
+                          and "使用原理与限制" in b,
+    "server_ip 输入框": 'name="server_ip"' in b,
     "spam 字段": 'name="spam_api_url"' in b and 'name="spam_api_model"' in b,
 }
 for k, v in checks.items():
