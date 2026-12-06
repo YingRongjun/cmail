@@ -9,10 +9,12 @@ ExecStart=%h/cmail/cmaild -c %h/cmail/config.json
 Restart=on-failure
 RestartSec=2
 # C-7 resource guards: fork-per-connection means a connection flood forks
-# processes — cap tasks so the worst case is a slowed server, not a dead box
-TasksMax=64
-MemoryMax=512M
-LimitNOFILE=256
+# processes — cap tasks so the worst case is a slowed server, not a dead box.
+# TasksMax covers max_conns_total (up to 2048) + outbound delivery workers;
+# LimitNOFILE: 4 listeners + per-child client sockets for concurrent children.
+TasksMax=1024
+MemoryMax=1G
+LimitNOFILE=2048
 # Binding the standard TLS ports (465/995/993) as a non-root user works via
 # the file capability cap_net_bind_service=ep on the cmaild binary.
 # systemd user units cannot grant capabilities themselves; re-apply the xattr

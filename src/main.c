@@ -32,21 +32,21 @@ static void on_signal(int sig)
 /* above and counts authentication failures per address.                */
 /* ------------------------------------------------------------------ */
 #define MAX_CONN_PER_IP    8
-#define MAX_TRACKED_IPS  256
-#define MAX_ACTIVE_CONNS  64
+#define MAX_TRACKED_IPS  1024
+#define MAX_ACTIVE_CONNS_CAP 2048   /* heap table ceiling (config max_conns_total) */
 
 typedef struct { in_addr_t ip; int count; } IpConn;
 typedef struct { pid_t pid; in_addr_t ip; } ChildEnt;
 
 static IpConn   g_ipconn[MAX_TRACKED_IPS];
 static int      g_ipconn_n;
-static ChildEnt g_child[MAX_ACTIVE_CONNS];
+static ChildEnt *g_child;           /* heap: sized from max_conns_total */
 static int      g_child_n;
 /* in-flight outbound delivery children (reaped in on_sigchld) */
 static volatile sig_atomic_t g_out_n;
 /* runtime limits, set from the loaded config in main() */
 static int g_max_per_ip  = MAX_CONN_PER_IP;
-static int g_max_total   = MAX_ACTIVE_CONNS;
+static int g_max_total   = 64;
 
 static int ipconn_find(in_addr_t ip)
 {
@@ -144,7 +144,7 @@ static int make_listener(const char *addr, int port)
         close(fd);
         return -1;
     }
-    if (listen(fd, 64) < 0) {
+    if (listen(fd, 256) < 0) {
         close(fd);
         return -1;
     }
@@ -245,13 +245,19 @@ int main(int argc, char **argv)
     mkdir_p(cfg.data_dir);
     g_max_per_ip = cfg.max_conn_per_ip;
     g_max_total  = cfg.max_conns_total;
-    /* clamp to table capacity: the config may carry larger numbers (the web
-     * UI allowed them before the limit was aligned), but g_ipconn/g_child
-     * are fixed-size tables — overflow here would be memory corruption */
+    /* clamp to the heap-table ceiling: the config may carry larger numbers,
+     * but max_conns_total allocates the child table — cap it to keep memory
+     * bounded (2048 entries x ~16 bytes is trivial, the point is a bound) */
     if (g_max_per_ip < 1 || g_max_per_ip > MAX_TRACKED_IPS)
-        g_max_per_ip = MAX_CONN_PER_IP;
-    if (g_max_total < 1 || g_max_total > MAX_ACTIVE_CONNS)
-        g_max_total = MAX_ACTIVE_CONNS;
+        g_max_per_ip = MAX_TRACKED_IPS;
+    if (g_max_total < 1 || g_max_total > MAX_ACTIVE_CONNS_CAP)
+        g_max_total = 64;
+    g_child = calloc((size_t)g_max_total, sizeof *g_child);
+    if (!g_child) {
+        fprintf(stderr, "cmaild: out of memory for %d connection slots\n",
+                g_max_total);
+        return 1;
+    }
 
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, on_sigchld);

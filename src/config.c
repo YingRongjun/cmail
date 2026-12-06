@@ -67,7 +67,7 @@ void config_defaults(Config *cfg)
     cfg->auth_fail_window = 600;   /* seconds */
     cfg->web_session_ttl  = 28800; /* web login lifetime, seconds (8 h) */
     cfg->max_conn_per_ip  = 8;     /* concurrent connections from one address */
-    cfg->max_conns_total  = 64;    /* whole-daemon cap (aligns systemd TasksMax) */
+    cfg->max_conns_total  = 256;   /* whole-daemon cap (heap table, max 2048) */
     snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
     snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
     /* G-4 (review 8): greylisting is opt-in — a default-on feature broke

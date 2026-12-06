@@ -132,7 +132,7 @@ func defaultConfig() Config {
 		AuthFailWindow: 600,
 		WebSessionTTL:  8 * 3600,
 		MaxConnPerIP:   8,
-		MaxConnsTotal:  64,
+		MaxConnsTotal:  256,
 		DkimSelector:   "mail",
 		DkimKey:        "./certs/dkim.key",
 		Greylist:       0, // opt-in (G-4)
@@ -280,8 +280,8 @@ func validateConfig(cfg Config) []string {
 	if cfg.MaxConnPerIP < 1 || cfg.MaxConnPerIP > 256 {
 		probs = append(probs, "max_conn_per_ip 必须在 1-256 之间")
 	}
-	if cfg.MaxConnsTotal < 1 || cfg.MaxConnsTotal > 64 {
-		probs = append(probs, "max_conns_total 必须在 1-64 之间(守护进程表容量)")
+	if cfg.MaxConnsTotal < 1 || cfg.MaxConnsTotal > 2048 {
+		probs = append(probs, "max_conns_total 必须在 1-2048 之间(守护进程连接表容量)")
 	}
 	if cfg.Greylist != 0 && cfg.Greylist != 1 {
 		probs = append(probs, "greylist 只能是 0 或 1")
