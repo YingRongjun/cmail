@@ -42,6 +42,7 @@ os.makedirs(W, exist_ok=True)
 os.chdir(W)
 
 cfg = json.load(open(os.path.join(CMAIL, "config.json")))
+prod_domain = cfg.get("domain", "")
 cfg["tls_cert"] = "/nonexistent.crt"          # force the HTTP fallback
 cfg["tls_key"] = "/nonexistent.key"
 cfg["greylist"] = 1
@@ -116,7 +117,7 @@ checks = {
     "tab pane": len(re.findall(r'form id="tab-([a-z]+)"', b)) == 4,
     "DNS 按钮": "dnsGuideBtn" in b,
     "DNS 对话框": "dnsOverlay" in b and "域名解析设置指南" in b,
-    "MX 行(动态域名)": "mail.cftools.space" in b,
+    "MX 行(动态域名)": ("mail." + prod_domain) in b,
     "DKIM 行": "mail._domainkey" in b and "v=DKIM1" in b,
     "switch 控件": "spamSwitch" in b and "spamStateText" in b,
     "radio 选中当前值": "checked" in b,
