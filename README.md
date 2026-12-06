@@ -72,14 +72,16 @@ scripts/gen_cert.sh certs mail.example.com
 # 4. 特权端口绑定授权(非 root 用户)
 scripts/grant_bind.sh
 
-# 5. systemd user 服务
+# 5. systemd user 服务(邮件服务器 + Web 管理台,均设为自启动)
 mkdir -p ~/.config/systemd/user
-cp systemd/cmail.service ~/.config/systemd/user/
+cp systemd/cmail.service     ~/.config/systemd/user/
+cp systemd/cmail-web.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now cmail
+systemctl --user enable --now cmail cmail-web
+loginctl enable-linger               # 开机自启的前提(注销后服务仍存活)
 
 # 6. 验证
-ss -tln | grep -E ':(25|465|995|993) '
+ss -tln | grep -E ':(25|465|995|993|8090) '
 journalctl --user -u cmail -f
 ```
 
@@ -91,13 +93,22 @@ journalctl --user -u cmail -f
 4. 域名/主机名在管理台「设置 → 基本」中修改——保存时会询问是否重启,
    并且**自动重签 TLS 证书**、自动维护出站 EHLO 身份
 
-### 服务管理
+### 服务管理(两个服务都是 systemd user 单元)
 
 ```bash
-systemctl --user start|stop|restart|status cmail
-journalctl --user -u cmail -f        # 跟踪日志(stderr 直通 journal)
-loginctl enable-linger               # 注销后服务仍存活(一次性)
+systemctl --user start|stop|restart|status cmail       # 邮件服务器
+systemctl --user start|stop|restart|status cmail-web   # Web 管理台
+systemctl --user enable cmail cmail-web                # 自启动(default.target)
+loginctl enable-linger                                 # 一次性;开机自启的前提
+journalctl --user -u cmail -f                          # 邮件服务器日志
+journalctl --user -u cmail-web -f                      # 管理台日志
 ```
+
+两个单元都带 `Restart=on-failure` + `RestartSec=2`:进程崩溃后 2 秒自动
+拉起;`enable` + `enable-linger` 之后服务器重启也会自动启动。注意:
+`cmaild` 只在启动时读取 `config.json`——改配置后需 `restart`;`cmailweb`
+的页面模板经 `//go:embed` 编译进二进制,修改 `webapp/` 后需重新
+`go build` 并重启 `cmail-web`。
 
 ## Web 管理台(Go)
 
@@ -118,8 +129,24 @@ loginctl enable-linger               # 注销后服务仍存活(一次性)
 
 ```bash
 cd webapp && go build -o ../cmailweb .
-./cmailweb [-root $HOME/cmail] [-addr 0.0.0.0:8090] [-unit cmail]
 ./cmailctl -c config.json webadmin    # 生成管理台登录凭据
+# 生产运行走 systemd:systemctl --user enable --now cmail-web
+```
+
+启动参数(手动前台调试用):
+
+```
+cmailweb [-root $HOME/cmail] [-addr 0.0.0.0:8090] [-unit cmail]
+```
+
+**运行方式**:`cmail-web.service`(systemd user 单元,仓库 `systemd/` 目录)
+以 `-root <部署目录>` 启动二进制,与 `cmail.service` 一样支持
+`Restart=on-failure` 崩溃自愈和 `enable` + linger 开机自启。页面模板经
+`//go:embed` 编译进二进制——**修改 `webapp/` 下任何源码或模板后,必须
+重新 `go build` 并 `systemctl --user restart cmail-web`** 才会生效:
+
+```bash
+cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
 ```
 
 ## 配置(`config.json`)
