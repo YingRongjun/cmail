@@ -809,8 +809,17 @@ int maildir_set_flags(const char *md, const char *base, unsigned newflags,
     return -1;
 }
 
+/* Move an expunged message into the user's retention area instead of
+ * unlinking it — deletions are kept for audit (留痕). Files land under
+ * <user_root>/.retention/<folder-tag>/<epoch>_<maildir-name-with-flags>,
+ * so the deletion-time flags and ordering are preserved. The retention
+ * tree has no new/ or cur/, so maildir_list_folders never surfaces it
+ * as a mailbox, and maildir scans skip it. All deletion paths route
+ * through this single function: IMAP EXPUNGE / CLOSE, MOVE source
+ * removal and POP3 DELE-on-QUIT. */
 int maildir_expunge_base(const char *md, const char *base)
 {
+    char found[1300] = "";
     char dir[1100];
     snprintf(dir, sizeof dir, "%s/cur", md);
     DIR *d = opendir(dir);
@@ -820,17 +829,47 @@ int maildir_expunge_base(const char *md, const char *base)
         while ((e = readdir(d)) != NULL) {
             if (strncmp(e->d_name, base, bl) == 0 &&
                 strncmp(e->d_name + bl, ":2,", 3) == 0) {
-                char p[1300];
-                snprintf(p, sizeof p, "%s/cur/%s", md, e->d_name);
-                closedir(d);
-                return unlink(p) == 0 ? 0 : -1;
+                snprintf(found, sizeof found, "%s/cur/%s", md, e->d_name);
+                break;
             }
         }
         closedir(d);
     }
-    char p[1300];
-    snprintf(p, sizeof p, "%s/new/%s", md, base);
-    return unlink(p) == 0 ? 0 : -1;
+    if (!found[0]) {
+        snprintf(found, sizeof found, "%s/new/%s", md, base);
+        struct stat st;
+        if (stat(found, &st) != 0)
+            return -1;
+    }
+
+    /* derive the user root and a folder tag from the maildir path:
+     * INBOX's maildir IS the user root; folder maildirs are <root>/.<name> */
+    char user_root[1100], tag[256];
+    const char *slash = strrchr(md, '/');
+    const char *bn = slash ? slash + 1 : md;
+    if (bn[0] == '.' && bn[1]) {
+        snprintf(user_root, sizeof user_root, "%.*s", (int)(slash - md), md);
+        snprintf(tag, sizeof tag, "%s", bn + 1);
+    } else {
+        snprintf(user_root, sizeof user_root, "%s", md);
+        snprintf(tag, sizeof tag, "INBOX");
+    }
+
+    char rroot[1300], rdir[1400];
+    snprintf(rroot, sizeof rroot, "%s/.retention", user_root);
+    if (mkdir(rroot, 0700) != 0 && errno != EEXIST)
+        return -1;
+    snprintf(rdir, sizeof rdir, "%s/%s", rroot, tag);
+    if (mkdir(rdir, 0700) != 0 && errno != EEXIST)
+        return -1;
+    const char *fn = strrchr(found, '/');
+    fn = fn ? fn + 1 : found;
+    char dst[2800];
+    snprintf(dst, sizeof dst, "%s/%ld_%s", rdir, (long)time(NULL), fn);
+    if (rename(found, dst) != 0)
+        return -1;
+    log_msg(LOG_INFO, "maildir: deleted mail retained %s -> %s", found, dst);
+    return 0;
 }
 
 /* uidvalidity / uidnext for a mailbox, from the uidlist file alone (messages

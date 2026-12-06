@@ -2389,6 +2389,50 @@ static void cmd_expunge(Sess *s, PC *pc, const char *tag)
     write_fmt(s->fd, "%s OK EXPUNGE completed\r\n", tag);
 }
 
+/* UID EXPUNGE (RFC 4315, advertised via UIDPLUS): permanently remove the
+ * messages that are BOTH flagged \Deleted AND inside the given UID set —
+ * unlike plain EXPUNGE this cannot race another client's \Deleted marks.
+ * With the retention soft-delete the underlying files move to the audit
+ * area rather than being unlinked. */
+static void cmd_uid_expunge(Sess *s, PC *pc, const char *tag)
+{
+    if (s->state < 2) {
+        write_fmt(s->fd, "%s BAD No mailbox selected\r\n", tag);
+        return;
+    }
+    if (s->readonly) {
+        write_fmt(s->fd, "%s NO Mailbox is read-only\r\n", tag);
+        return;
+    }
+    pc_skipsp(pc);
+    char *set = pc_astring(pc, NULL);
+    long nmax = uidmax_of(s);
+    char *mask = malloc((size_t)nmax + 2);
+    if (!set || !mask || parse_seqset(set, nmax, mask) < 0) {
+        free(set);
+        free(mask);
+        write_fmt(s->fd, "%s BAD Bad UID EXPUNGE sequence set\r\n", tag);
+        return;
+    }
+    free(set);
+    /* descending original sequence numbers so client-side renumbering works */
+    for (int i = s->nmsgs - 1; i >= 0; i--) {
+        long key = s->msgs[i].uid;
+        if (key < 1 || key > nmax || !mask[key])
+            continue;
+        if (s->msgs[i].flags & MF_DELETED) {
+            if (maildir_expunge_base(s->maildir, s->msgs[i].base) == 0)
+                write_fmt(s->fd, "* %d EXPUNGE\r\n", i + 1);
+        }
+    }
+    int w = 0;
+    for (int i = 0; i < s->nmsgs; i++)
+        if (!(s->msgs[i].flags & MF_DELETED))
+            s->msgs[w++] = s->msgs[i];
+    s->nmsgs = w;
+    write_fmt(s->fd, "%s OK UID EXPUNGE completed\r\n", tag);
+}
+
 /* ------------------------------------------------------------------ */
 /* folder management                                                   */
 /* ------------------------------------------------------------------ */
@@ -2810,6 +2854,8 @@ void imap_serve(int fd, const Config *cfg, int implicit_tls)
                     cmd_copy(&s, &pc, tag, 1, 0);
                 else if (!strcmp(sub, "MOVE"))
                     cmd_copy(&s, &pc, tag, 1, 1);
+                else if (!strcmp(sub, "EXPUNGE"))
+                    cmd_uid_expunge(&s, &pc, tag);
                 else
                     write_fmt(fd, "%s BAD Unknown UID subcommand\r\n", tag);
             }
