@@ -69,6 +69,7 @@ void config_defaults(Config *cfg)
     cfg->max_conn_per_ip  = 8;     /* concurrent connections from one address */
     cfg->max_conns_total  = 256;   /* whole-daemon cap (heap table, max 2048) */
     cfg->mailbox_quota    = 0;     /* per-user mailbox cap, bytes; 0 = unlimited */
+    cfg->mailbox_quota_raw[0] = 0; /* original text, preserved on write */
     snprintf(cfg->dkim_selector, sizeof cfg->dkim_selector, "mail");
     snprintf(cfg->dkim_key, sizeof cfg->dkim_key, "./certs/dkim.key");
     /* G-4 (review 8): greylisting is opt-in — a default-on feature broke
@@ -145,8 +146,11 @@ int config_load(const char *path, Config *cfg)
     {
         cJSON *q = cJSON_GetObjectItem(root, "mailbox_quota");
         cfg->mailbox_quota = 0;
+        cfg->mailbox_quota_raw[0] = 0;
         if (q && cJSON_IsNumber(q)) {
             cfg->mailbox_quota = (long)q->valuedouble;
+            snprintf(cfg->mailbox_quota_raw, sizeof cfg->mailbox_quota_raw,
+                     "%ld", cfg->mailbox_quota);
         } else if (q && cJSON_IsString(q) && q->valuestring) {
             char *end;
             double v = strtod(q->valuestring, &end);
@@ -163,7 +167,17 @@ int config_load(const char *path, Config *cfg)
             }
             if (*end == 'B' || *end == 'b')
                 end++;
-            cfg->mailbox_quota = (long)(v * (double)mult);
+            snprintf(cfg->mailbox_quota_raw, sizeof cfg->mailbox_quota_raw,
+                     "%.28s", q->valuestring);
+            if (end == q->valuestring || v < 0 ||
+                (double)mult > 9.2e18 / (v > 1 ? v : 1)) {
+                /* unparseable/absurd: fall back to the 1G default */
+                cfg->mailbox_quota = 1073741824L;
+                log_msg(LOG_ERROR, "config: mailbox_quota \"%s\" unparseable, "
+                        "using 1G default", q->valuestring);
+            } else {
+                cfg->mailbox_quota = (long)(v * (double)mult);
+            }
         }
     }
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
@@ -251,7 +265,11 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddNumberToObject(root, "web_session_ttl",  (double)cfg->web_session_ttl);
     cJSON_AddNumberToObject(root, "max_conn_per_ip",  (double)cfg->max_conn_per_ip);
     cJSON_AddNumberToObject(root, "max_conns_total",  (double)cfg->max_conns_total);
-    cJSON_AddNumberToObject(root, "mailbox_quota",     (double)cfg->mailbox_quota);
+    if (cfg->mailbox_quota_raw[0])
+        cJSON_AddStringToObject(root, "mailbox_quota", cfg->mailbox_quota_raw);
+    else
+        cJSON_AddNumberToObject(root, "mailbox_quota",
+                                (double)cfg->mailbox_quota);
     cJSON_AddStringToObject(root, "dkim_selector",    cfg->dkim_selector);
     cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
     cJSON_AddNumberToObject(root, "greylist",         (double)cfg->greylist);

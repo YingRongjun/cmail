@@ -79,6 +79,7 @@ typedef struct {
     int  max_conn_per_ip;
     int  max_conns_total;
     long mailbox_quota;      /* per-user mailbox cap in bytes, 0 = unlimited */
+    char mailbox_quota_raw[32]; /* original text from config.json ("5G") */
     /* outbound direct-to-MX delivery + DKIM signing */
     char dkim_selector[64];
     char dkim_key[512];

@@ -36,7 +36,7 @@
 | 决策模型外挂 | DATA 接收后调用 **OpenAI 兼容 API** 做内容级分类(如本地部署的开源模型):响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
 | 软删除留痕 | 客户端删除(EXPUNGE/POP3 DELE)**不物理删除**,消息移入 `<用户根>/.retention/<文件夹>/` 保留(带删除时间戳与标志),并写审计日志;服务器自身实现 `UID EXPUNGE`(RFC 4315) |
 | TLS 证书自动化 | 管理台修改域名/主机名保存时**自动重签自签名证书**(CN=主机名,SAN 覆盖域名),旧证书保留 `.bak-<时间戳>` 留痕 |
-| 邮箱配额 | `mailbox_quota` 配置(字节,0=不限):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
+| 邮箱配额 | `mailbox_quota` 支持 `5G`/`512M`/`500K`/字节 等写法(config.json 保留原样,webui 人可读显示):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
 | 特殊文件夹 + 中文文件夹 | RFC 6154 SPECIAL-USE(`\Sent \Drafts \Junk \Trash`)自动预建;**IMAP modified UTF-7 完整实现**,中文文件夹名全链路支持 |
 
 端口一览(**客户端端口 TLS-only;25 仅为 MX 收信开放**):
@@ -177,7 +177,7 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "max_conn_per_ip": 20,
     "max_conns_total": 128,
     "web_session_ttl": 28800,
-    "mailbox_quota":   0,                     // 单用户邮箱配额字节;0=不限;手写支持 K/M/G/T 后缀(如 "5G")
+    "mailbox_quota":   "5G",                  // 保留原样字符串;解析失败兜底 1GB;0/空 = 不限
     "greylist":        0,
     "spam_filter":     0,
     "spam_api_url":    "",                       // OpenAI 兼容端点

@@ -89,7 +89,7 @@ type Config struct {
 	// and the whole-daemon cap; defaults 8 / 64
 	MaxConnPerIP  int `json:"max_conn_per_ip"`
 	MaxConnsTotal int `json:"max_conns_total"`
-	MailboxQuota  int64 `json:"mailbox_quota"`
+	MailboxQuota  string `json:"mailbox_quota"` // 保留用户输入(如 "5G");空 = 不限
 	// DKIM signing (outbound); the C daemon reads these from config.json.
 	// Kept here so web saves round-trip the fields instead of dropping them.
 	DkimSelector string `json:"dkim_selector"`
@@ -309,8 +309,10 @@ func validateConfig(cfg Config) []string {
 	if cfg.MaxConnPerIP < 1 || cfg.MaxConnPerIP > 256 {
 		probs = append(probs, "max_conn_per_ip 必须在 1-256 之间")
 	}
-	if cfg.MailboxQuota < 0 {
-		probs = append(probs, "mailbox_quota 不能为负数(0 = 不限)")
+	if cfg.MailboxQuota != "" {
+		if _, ok := parseQuotaBytes(cfg.MailboxQuota); !ok {
+			probs = append(probs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
+		}
 	}
 	if cfg.MaxConnsTotal < 1 || cfg.MaxConnsTotal > 2048 {
 		probs = append(probs, "max_conns_total 必须在 1-2048 之间(守护进程连接表容量)")
@@ -997,10 +999,13 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setIntChecked("imaps_port", &cfg.IMAPSPort)
 	setIntChecked("auth_fail_max", &cfg.AuthFailMax)
 	setIntChecked("auth_fail_window", &cfg.AuthFailWindow)
-	if n, ok := parseQuotaBytes(r.FormValue("mailbox_quota")); ok {
-		cfg.MailboxQuota = n
-	} else if r.FormValue("mailbox_quota") != "" {
-		*errs = append(*errs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
+	if v := strings.TrimSpace(r.FormValue("mailbox_quota")); v != "" {
+		/* 校验能解析才保存;原样保留用户输入(webui 显示人可读字符串) */
+		if _, ok := parseQuotaBytes(v); !ok {
+			*errs = append(*errs, "mailbox_quota 格式无效(支持字节或 K/M/G/T 后缀,如 5G)")
+		} else {
+			cfg.MailboxQuota = v
+		}
 	}
 	setIntChecked("web_session_ttl", &cfg.WebSessionTTL)
 	setIntChecked("max_conn_per_ip", &cfg.MaxConnPerIP)

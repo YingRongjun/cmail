@@ -166,8 +166,8 @@ st, b, l = req("POST", "/config/save",
                 "users_file": saved["users_file"],
                 "mailbox_quota": "5G", "restart_after_save": "0"})
 saved = json.load(open(W2 + "/config.json"))
-check("B1: 5G stored as bytes (5368709120)",
-      saved.get("mailbox_quota") == 5368709120,
+check("B1: 5G preserved verbatim",
+      saved.get("mailbox_quota") == "5G",
       repr(saved.get("mailbox_quota")))
 web.kill()
 subprocess.run(["fuser", "-k", "%d/tcp" % WEBPORT], capture_output=True)
