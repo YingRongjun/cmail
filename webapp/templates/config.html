@@ -38,7 +38,6 @@
         <label>domain — 本邮件域</label>
         <input type="text" name="domain" value="{{.Cfg.Domain}}">
         <button type="button" class="gray" id="dnsGuideBtn">域名解析设置指南</button>
-        <button type="button" class="gray" id="certBtn">TLS 证书</button>
         <label>listen_addr — 监听地址(IP)</label>
         <input type="text" name="listen_addr" value="{{.Cfg.ListenAddr}}">
         <label>server_ip — 邮箱服务器 IP 地址(公网,用于域名解析指南预填)</label>
@@ -83,6 +82,7 @@
         <input type="text" name="tls_cert" value="{{.Cfg.TLSCert}}">
         <label>tls_key — 私钥路径(PEM)</label>
         <input type="text" name="tls_key" value="{{.Cfg.TLSKey}}">
+        <button type="button" class="gray" id="certBtn">TLS 证书</button>
       </div>
     </div>
     <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
