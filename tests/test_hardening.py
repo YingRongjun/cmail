@@ -262,7 +262,11 @@ class Maild:
         alive = self.proc.poll() is None
         check("test daemon: terminated within 5 s of SIGTERM",
               not alive, "rc=%s" % self.proc.returncode)
-        print("  [diag] instance dir kept:", self.dir)
+        # the instance dir is left in place for inspection; only worth
+        # mentioning when something went wrong (sanitizer finding in the
+        # daemon log, or a failed check so far)
+        if bad or failed:
+            print("  [diag] instance dir kept:", self.dir)
 
 
 def file_state(path):

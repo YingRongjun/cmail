@@ -61,8 +61,6 @@ assert "err=" not in (loc or ""), "config save failed: %s" % loc
 after = json.load(open("/tmp/cmail-web/config.json"))
 sel = after.get("dkim_selector")
 key = after.get("dkim_key")
-print("dkim_selector =", repr(sel))
-print("dkim_key      =", repr(key))
 ok = sel == "mail" and key
 print("R-5:", "PASS - DKIM fields preserved through a web save" if ok
       else "FAIL - DKIM fields were wiped")

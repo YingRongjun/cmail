@@ -6,7 +6,6 @@ A. C daemon: config.json with "mailbox_quota": "4K" (string) — the daemon
 B. Webapp: POST /config/save with mailbox_quota=5G — config.json stores
    5368709120 (canonical bytes).
 """
-import glob
 import http.client
 import json
 import os
@@ -92,15 +91,8 @@ def deliver(size):
     return ok
 
 
-print("DIAG certs:", os.listdir(W + "/certs"))
-print("DIAG d.log:", repr(open(W + "/d.log").read()[:250]))
-print("DIAG ss:", subprocess.run(["ss", "-tln"], capture_output=True,
-      text=True).stdout[:200])
 check("A1: 2200B accepted within 4K", deliver(2200))
 check("A2: 2200B rejected over 4K", not deliver(2200))
-import glob
-print("DIAG mailbox files:", glob.glob(W + "/data/users/*/new/*") +
-      glob.glob(W + "/data/users/*/cur/*"))
 d.kill()
 subprocess.run(["fuser", "-k", "1465/tcp"], capture_output=True)
 # subprocess.run(["rm", "-rf", W, "/tmp/quota-sfx-d.log"])

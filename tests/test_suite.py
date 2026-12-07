@@ -711,23 +711,13 @@ def test_imap(body_token):
     c.sendline(mp)
     r = c.wait(tag)
     check("multipart APPEND ok", " OK " in r[-1], r[-1])
-    print("  [diag] APPEND tagged:", r[-1][:110])
-    import subprocess
-    snap = subprocess.run(["ls", "-la", "data/users/alice/new",
-                           "data/users/alice/cur"], capture_output=True, text=True)
-    print("  [diag] files after APPEND:", snap.stdout[-600:])
     r = c.cmd("SELECT INBOX")
-    print("  [diag] SELECT after append:", [l for l in r if "EXISTS" in l])
-    snap2 = subprocess.run(["ls", "-la", "data/users/alice/cur"],
-                           capture_output=True, text=True)
-    print("  [diag] files after SELECT:", snap2.stdout[-600:])
     # L-6-era robustness: find the multipart message's seq by Subject
     # instead of assuming a fixed number (shared mailboxes shift seqs)
     r = c.cmd("SEARCH HEADER Subject multipart-probe")
     parts = r[-2].split()
     mseq = parts[-1] if len(parts) > 2 else "5"
     r = c.cmd("FETCH %s (BODYSTRUCTURE)" % mseq)
-    print("  [diag] FETCH5 raw:", str(r)[:360])
     bs = "\n".join(r[:-1])
     check("multipart BODYSTRUCTURE sees both parts",
           '"TEXT"' in bs.upper() and "OCTET-STREAM" in bs.upper(), bs[:200])

@@ -80,7 +80,7 @@ time.sleep(1.5)
 listening = subprocess.run(["ss", "-tln"], capture_output=True,
                            text=True).stdout
 if ":1465 " not in listening:
-    print("DIAG: daemon not listening; log:", repr(open(DLOG).read()[:300]))
+    print("FATAL: daemon not listening; log:", repr(open(DLOG).read()[:300]))
     d.kill()
     cleanup()
     sys.exit(2)
@@ -177,7 +177,8 @@ finally:
     d.kill()
     cleanup()
     subprocess.run(["rm", "-rf", W])
-print("DLOG kept at", DLOG)
+if failed:
+    print("daemon log kept at", DLOG)
 
 print("\n%d passed, %d failed" % (passed, failed))
 sys.exit(1 if failed else 0)
