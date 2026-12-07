@@ -55,7 +55,8 @@ typedef struct {
     int  smtp_port;
     int  pop3_port;
     int  imap_port;
-    long max_mail_size;
+    long max_mail_size;         /* largest accepted mail, in bytes */
+    char max_mail_size_raw[32]; /* original text from config.json ("10M") */
     int  verbose;
     char tls_cert[512];
     char tls_key[512];

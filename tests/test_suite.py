@@ -51,11 +51,20 @@ except Exception:
     DOMAIN = "rj103"
 
 def read_max_mail_size():
-    """the C-1 flood test must exceed whatever max_mail_size is configured"""
+    """the C-1 flood test must exceed whatever max_mail_size is configured
+    (plain bytes, or a K/M/G/T suffixed string - cf. cfg_size in config.c)"""
     try:
         import json
+        import re
         with open("config.json") as f:
-            return int(json.load(f).get("max_mail_size", 10485760))
+            v = json.load(f).get("max_mail_size", 10485760)
+        if isinstance(v, str):
+            m = re.match(r"\s*(\d+)\s*([KMGT])?B?\s*$", v, re.I)
+            if not m:
+                return 10485760
+            v = int(m.group(1)) * {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3,
+                                   "T": 1024 ** 4}.get((m.group(2) or "").upper(), 1)
+        return int(v)
     except Exception:
         return 10485760
 

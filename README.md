@@ -37,6 +37,7 @@
 | 软删除留痕 | 客户端删除(EXPUNGE/POP3 DELE)**不物理删除**,消息移入 `<用户根>/.retention/<文件夹>/` 保留(带删除时间戳与标志),并写审计日志;服务器自身实现 `UID EXPUNGE`(RFC 4315) |
 | TLS 证书自动化 | 管理台修改域名/主机名保存时**自动重签自签名证书**(CN=主机名,SAN 覆盖域名),旧证书保留 `.bak-<时间戳>` 留痕 |
 | 邮箱配额 | `mailbox_quota` 支持 `5G`/`512M`/`500K`/字节 等写法(config.json 保留原样,webui 人可读显示):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
+| 单封邮件上限 | `max_mail_size` 同样支持 `10M`/`512K`/字节 等写法(config.json 保留原样,管理台"基本"设置里修改):超限 → 552 拒收,EHLO 的 SIZE 即该值;守护进程把整封邮件缓存在内存,故上限为 1G |
 | 特殊文件夹 + 中文文件夹 | RFC 6154 SPECIAL-USE(`\Sent \Drafts \Junk \Trash`)自动预建;**IMAP modified UTF-7 完整实现**,中文文件夹名全链路支持 |
 
 端口一览(**客户端端口 TLS-only;25 仅为 MX 收信开放**):
@@ -168,7 +169,7 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "imaps_port":      993,
     "pop3_port":       0,                        // 明文客户端端口禁止非 0
     "imap_port":       0,
-    "max_mail_size":   10485760,
+    "max_mail_size":   "10M",                    // 单封邮件上限;支持 K/M/G/T 后缀,最大 1G
     "verbose":         1,
     "tls_cert":        "./certs/server.crt",
     "tls_key":         "./certs/server.key",

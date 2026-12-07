@@ -56,6 +56,8 @@
         <input type="text" name="users_file" value="{{.Cfg.UsersFile}}">
         <label>mailbox_quota — 单用户邮箱配额(0=不限;支持 K/M/G/T 后缀,如 5G、512M)</label>
         <input type="text" name="mailbox_quota" value="{{.Cfg.MailboxQuota}}" placeholder="例如 5G、512M 或字节数">
+        <label>max_mail_size — 单封邮件大小上限(支持 K/M/G/T 后缀,如 10M、512M;最大 1G)</label>
+        <input type="text" name="max_mail_size" value="{{.Cfg.MaxMailSize}}" placeholder="例如 10M、512M 或字节数">
       </div>
     </div>
     <button type="submit">保存基本设置</button>
@@ -75,8 +77,6 @@
         <input type="number" name="pop3s_port" value="{{.Cfg.POP3SPort}}">
         <label>imaps_port — IMAP over TLS(标准 993)</label>
         <input type="number" name="imaps_port" value="{{.Cfg.IMAPSPort}}">
-        <label>max_mail_size — 单封邮件上限(字节)</label>
-        <input type="number" name="max_mail_size" value="{{.Cfg.MaxMailSize}}">
       </div>
       <div>
         <label>tls_cert — 证书路径(PEM)</label>

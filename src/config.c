@@ -16,7 +16,9 @@
  *   "imaps_port":      993,
  *   "tls_cert":        "./certs/server.crt",
  *   "tls_key":         "./certs/server.key",
- *   "max_mail_size":   10485760,
+ *   "max_mail_size":   10485760,      largest accepted mail: bytes, or a
+ *                                     K/M/G/T string ("10M", "512K"); the
+ *                                     text is kept when the config is written
  *   "verbose":         1,
  *   "auth_fail_max":   10,            failed logins per window before a block
  *   "auth_fail_window": 600,          seconds (0/0 disables the throttle)
@@ -57,6 +59,7 @@ void config_defaults(Config *cfg)
     cfg->pop3_port      = 0;
     cfg->imap_port      = 0;
     cfg->max_mail_size  = 10485760; /* 10 MiB */
+    cfg->max_mail_size_raw[0] = 0;  /* original text, preserved on write */
     cfg->verbose        = 1;
     snprintf(cfg->tls_cert, sizeof cfg->tls_cert, "./certs/server.crt");
     snprintf(cfg->tls_key,  sizeof cfg->tls_key,  "./certs/server.key");
@@ -99,11 +102,49 @@ static void cfg_int(int *dst, const cJSON *root, const char *key)
         *dst = (int)it->valuedouble;
 }
 
-static void cfg_long(long *dst, const cJSON *root, const char *key)
+/* size setting: a plain byte count, or a K/M/G/T suffixed string
+ * ("512K", "5M", "2G", "1T", "5GB" — case-insensitive, optional B).
+ * *val gets the byte count; raw[] keeps the original text so config_write()
+ * round-trips it. An unparseable or absurd string falls back to dflt
+ * (an absent key leaves the default from config_defaults() in place). */
+static void cfg_size(long *val, char *raw, size_t rawcap, const cJSON *root,
+                     const char *key, long dflt, const char *dfltname)
 {
     const cJSON *it = cJSON_GetObjectItem(root, key);
-    if (it && cJSON_IsNumber(it))
-        *dst = (long)it->valuedouble;
+    if (!it)
+        return;
+    if (cJSON_IsNumber(it)) {
+        *val = (long)it->valuedouble;
+        snprintf(raw, rawcap, "%ld", *val);
+        return;
+    }
+    if (!cJSON_IsString(it) || !it->valuestring)
+        return;
+    const char *s = it->valuestring;
+    char *end;
+    double v = strtod(s, &end);
+    long mult = 1;
+    while (*end == ' ')
+        end++;
+    switch (toupper((unsigned char)*end)) {
+    case 'T': mult = 1024L * 1024 * 1024 * 1024; end++; break;
+    case 'G': mult = 1024L * 1024 * 1024; end++; break;
+    case 'M': mult = 1024L * 1024; end++; break;
+    case 'K': mult = 1024L; end++; break;
+    case 'B': break;              /* plain bytes, optional suffix */
+    default: break;
+    }
+    if (*end == 'B' || *end == 'b')
+        end++;
+    snprintf(raw, rawcap, "%.28s", s);
+    if (end == s || v < 0 || (double)mult > 9.2e18 / (v > 1 ? v : 1)) {
+        /* unparseable/absurd: fall back to the built-in default */
+        *val = dflt;
+        log_msg(LOG_ERROR, "config: %s \"%s\" unparseable, using %s default",
+                key, s, dfltname);
+    } else {
+        *val = (long)(v * (double)mult);
+    }
 }
 
 int config_load(const char *path, Config *cfg)
@@ -126,7 +167,9 @@ int config_load(const char *path, Config *cfg)
     cfg_int(&cfg->smtp_port,     root, "smtp_port");
     cfg_int(&cfg->pop3_port,     root, "pop3_port");
     cfg_int(&cfg->imap_port,     root, "imap_port");
-    cfg_long(&cfg->max_mail_size, root, "max_mail_size");
+    cfg_size(&cfg->max_mail_size, cfg->max_mail_size_raw,
+             sizeof cfg->max_mail_size_raw, root, "max_mail_size",
+             10485760L, "10M");
     cfg_int(&cfg->verbose,       root, "verbose");
     cfg_str(cfg->tls_cert,     sizeof cfg->tls_cert,     root, "tls_cert");
     cfg_str(cfg->tls_key,      sizeof cfg->tls_key,      root, "tls_key");
@@ -141,45 +184,10 @@ int config_load(const char *path, Config *cfg)
     cfg_int(&cfg->web_session_ttl,   root, "web_session_ttl");
     cfg_int(&cfg->max_conn_per_ip,   root, "max_conn_per_ip");
     cfg_int(&cfg->max_conns_total,   root, "max_conns_total");
-    /* mailbox_quota: plain byte count, or K/M/G/T suffixed string
-     * ("512K", "5M", "2G", "1T", "5GB" — case-insensitive, optional B) */
-    {
-        cJSON *q = cJSON_GetObjectItem(root, "mailbox_quota");
-        cfg->mailbox_quota = 0;
-        cfg->mailbox_quota_raw[0] = 0;
-        if (q && cJSON_IsNumber(q)) {
-            cfg->mailbox_quota = (long)q->valuedouble;
-            snprintf(cfg->mailbox_quota_raw, sizeof cfg->mailbox_quota_raw,
-                     "%ld", cfg->mailbox_quota);
-        } else if (q && cJSON_IsString(q) && q->valuestring) {
-            char *end;
-            double v = strtod(q->valuestring, &end);
-            long mult = 1;
-            while (*end == ' ')
-                end++;
-            switch (toupper((unsigned char)*end)) {
-            case 'T': mult = 1024L * 1024 * 1024 * 1024; end++; break;
-            case 'G': mult = 1024L * 1024 * 1024; end++; break;
-            case 'M': mult = 1024L * 1024; end++; break;
-            case 'K': mult = 1024L; end++; break;
-            case 'B': break;              /* plain bytes, optional suffix */
-            default: break;
-            }
-            if (*end == 'B' || *end == 'b')
-                end++;
-            snprintf(cfg->mailbox_quota_raw, sizeof cfg->mailbox_quota_raw,
-                     "%.28s", q->valuestring);
-            if (end == q->valuestring || v < 0 ||
-                (double)mult > 9.2e18 / (v > 1 ? v : 1)) {
-                /* unparseable/absurd: fall back to the 1G default */
-                cfg->mailbox_quota = 1073741824L;
-                log_msg(LOG_ERROR, "config: mailbox_quota \"%s\" unparseable, "
-                        "using 1G default", q->valuestring);
-            } else {
-                cfg->mailbox_quota = (long)(v * (double)mult);
-            }
-        }
-    }
+    /* mailbox_quota shares the size syntax; unparseable -> 1G default */
+    cfg_size(&cfg->mailbox_quota, cfg->mailbox_quota_raw,
+             sizeof cfg->mailbox_quota_raw, root, "mailbox_quota",
+             1073741824L, "1G");
     cfg_str(cfg->dkim_selector, sizeof cfg->dkim_selector, root, "dkim_selector");
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
     cfg_int(&cfg->greylist,      root, "greylist");
@@ -257,7 +265,11 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddNumberToObject(root, "smtp_port",    (double)cfg->smtp_port);
     cJSON_AddNumberToObject(root, "pop3_port",    (double)cfg->pop3_port);
     cJSON_AddNumberToObject(root, "imap_port",    (double)cfg->imap_port);
-    cJSON_AddNumberToObject(root, "max_mail_size", (double)cfg->max_mail_size);
+    if (cfg->max_mail_size_raw[0])
+        cJSON_AddStringToObject(root, "max_mail_size", cfg->max_mail_size_raw);
+    else
+        cJSON_AddNumberToObject(root, "max_mail_size",
+                                (double)cfg->max_mail_size);
     cJSON_AddNumberToObject(root, "verbose",      (double)cfg->verbose);
     cJSON_AddStringToObject(root, "tls_cert",     cfg->tls_cert);
     cJSON_AddStringToObject(root, "tls_key",      cfg->tls_key);

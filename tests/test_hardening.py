@@ -698,6 +698,10 @@ try:
         with open(wcfgpath) as f:
             return json.load(f)
 
+    def load_size():
+        # stored as typed ("7654321", "10M") or, in older files, as a number
+        return int(load_cfg()["max_mail_size"])
+
     # the 4 s lifetime used for the expiry test is below the minimum the
     # form validation accepts: put a legal value back before saving
     wcfg_mod = load_cfg()
@@ -724,7 +728,7 @@ try:
         t.join()
     check("8 concurrent saves all succeed", all("msg=" in r for r in results), str(results[:2]))
     check("config.json is intact afterwards and holds one of the saved values",
-          load_cfg()["max_mail_size"] in [1048576 * (i + 1) for i in range(8)])
+          load_size() in [1048576 * (i + 1) for i in range(8)])
     leftovers = [n for n in os.listdir(wdir) if n.endswith(".tmp")]
     check("no temp files left behind", not leftovers, str(leftovers))
 
@@ -742,11 +746,11 @@ try:
     t.start()
     time.sleep(1.0)
     check("web save waits while another process holds config.json.lock",
-          not done and load_cfg()["max_mail_size"] != 7654321)
+          not done and load_size() != 7654321)
     fcntl.flock(lockf, fcntl.LOCK_UN)
     t.join(timeout=10)
     check("web save completes once the lock is released",
-          done and "msg=" in done[0] and load_cfg()["max_mail_size"] == 7654321, str(done))
+          done and "msg=" in done[0] and load_size() == 7654321, str(done))
 
     fcntl.flock(lockf, fcntl.LOCK_EX)
     wa = subprocess.Popen([os.path.join(CMAIL, "cmailctl"), "-c", wcfgpath,
@@ -758,7 +762,8 @@ try:
     check("webadmin completes after release", wa.returncode == 0 and "password:" in out, out[-200:])
     cfg_now = load_cfg()
     check("webadmin did not lose the change saved just before (no lost update)",
-          cfg_now["max_mail_size"] == 7654321 and cfg_now["hostname"] == "webhard")
+          int(cfg_now["max_mail_size"]) == 7654321 and
+          cfg_now["hostname"] == "webhard")
     NEW_P = re.search(r"password:\s*(\S+)", out).group(1)
     check("new credentials work", WebClient(source="127.0.0.3").login("hardadmin", NEW_P)[0] == "/config")
     check("old password no longer works",
