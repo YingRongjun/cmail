@@ -29,7 +29,7 @@
     "spam_filter":   0,
     "spam_api_url":  "",
     "spam_api_key":  "",
-    "spam_api_model": "laya",
+    "spam_api_model": "",
     "spam_api_timeout": 5,
     "server_ip":     ""
 }
