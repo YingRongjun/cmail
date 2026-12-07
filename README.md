@@ -214,6 +214,11 @@ Web 管理台功能测试(CSRF/防篡改)、加固回归(限速/UID 高水位/UI
 软删除/证书重签)、ASan/LSan 全流量插桩复检(0 泄漏),以及灰名单 23 项、
 垃圾分类端到端、配置页渲染断言等专项套件。
 
+垃圾分类套件的 M-1 锚定用例(`spam_api_url` 配满 511 字符、走默认端口;
+`tests/test_spam_asan.sh --mutant` 可验证该用例确实能抓到修复前的栈越界)
+需要 mock API 监听 80 端口,由 docker 临时容器提供——与 `grant_bind.sh`
+同一个 docker 依赖;无 docker 时该用例明确失败,不会静默跳过。
+
 调试过程定位修复的典型问题:`snprintf` 截断 SHA-256 hex(认证永远失败)、
 UID 高水位解析笔误(UID 永久失效)、SEARCH 缓存跨消息泄漏、Maildir 唯一名
 微秒未零填充导致 UID 顺序颠倒、HTTPS 请求写入明文 TLS 会话(对真实云 API
