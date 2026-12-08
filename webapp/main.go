@@ -139,7 +139,7 @@ func defaultConfig() Config {
 		Greylist:       0, // opt-in (G-4)
 		SpamFilter:     0, // opt-in (G-4)
 		SpamApiModel:   "laya",
-		SpamApiTimeout: 5,
+		SpamApiTimeout: 20,
 		ServerIp:       "",
 	}
 }

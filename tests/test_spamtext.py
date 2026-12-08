@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""test_spamtext.py - the text cmail hands to the decision model
+(src/spamtext.c), straight on the message bytes.
+
+Builds tests/spamtext_harness.c around the extraction module with
+ASan+UBSan, then runs:
+
+  A. the mail shapes that decide whether the model can read a mail:
+     transfer encodings, charsets, RFC 2047 words, markup, attachments,
+     forwarded mail, mislabelled and broken input, small caps, big and
+     deeply nested input;
+  B. what must hold for ANY input, on random and mutated messages: no
+     sanitizer report, at most `cap` bytes, valid UTF-8, no NUL byte.
+
+usage: tests/test_spamtext.py [source tree] [batches]   (default: this repo, 20
+       batches of 40 messages; a higher count keeps fuzzing with new seeds)
+"""
+import base64
+import os
+import quopri
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, ".."))
+W = tempfile.mkdtemp(prefix="cmail-spamtext-")
+HARNESS = os.path.join(W, "harness")
+passed = failed = 0
+
+
+def check(name, cond, detail=""):
+    global passed, failed
+    print(("  ok    " if cond else "  FAIL  ") + name +
+          ("  " + str(detail)[:300] if detail and not cond else ""))
+    if cond:
+        passed += 1
+    else:
+        failed += 1
+
+
+# ---------- build ----------
+def ssl_dirs():
+    """the Makefile's fallback for a machine without system OpenSSL headers"""
+    if os.path.exists("/usr/include/openssl/ssl.h"):
+        return [], []
+    dev = os.path.expanduser("~/toolchain/ssl-dev")
+    return (["-I%s/usr/include" % dev, "-I%s/usr/include/x86_64-linux-gnu" % dev],
+            ["-L%s/usr/lib/x86_64-linux-gnu" % dev])
+
+
+inc, lib = ssl_dirs()
+r = subprocess.run(
+    ["cc", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+     "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE",
+     "-Wall", "-Wextra", "-Wshadow",
+     "-I", os.path.join(SRC, "src"), "-I", os.path.join(SRC, "third_party", "cjson")]
+    + inc
+    + [os.path.join(SRC, "tests", "spamtext_harness.c")]
+    + [os.path.join(SRC, "src", f) for f in ("spamtext.c", "mime.c", "util.c", "log.c")]
+    + ["-o", HARNESS] + lib + ["-lssl", "-lcrypto"],
+    capture_output=True, text=True)
+check("harness builds, without warnings",
+      r.returncode == 0 and not r.stderr.strip(), r.stderr[-400:])
+if r.returncode != 0:
+    print("\n%d passed, %d failed" % (passed, failed))
+    sys.exit(1)
+
+
+def extract(msgs, cap=16384):
+    """the harness over a batch: (completed process or None, [text, ...])"""
+    paths = []
+    for i, m in enumerate(msgs):
+        p = os.path.join(W, "m%d" % i)
+        with open(p, "wb") as f:
+            f.write(m)
+        paths.append(p)
+    try:
+        r = subprocess.run([HARNESS, str(cap)] + paths, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, []
+    outs, pos = [], 0
+    try:
+        for _ in paths:
+            n = int(r.stdout[pos:pos + 8])
+            outs.append(r.stdout[pos + 8:pos + 8 + n])
+            pos += 8 + n
+    except ValueError:
+        pass
+    return r, outs
+
+
+def text(msg, cap=16384):
+    return extract([msg], cap)[1][0].decode("utf-8")
+
+
+def valid_utf8(out):
+    try:
+        out.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+# ---------- mail builders ----------
+CRLF = b"\r\n"
+TOP = "From: a@example.org\r\nTo: b@example.org\r\n"
+TXT = "张工您好，请查收附件。"
+
+
+def b64(data):
+    return base64.b64encode(data if isinstance(data, bytes) else data.encode())
+
+
+def ew(words, enc="utf-8"):
+    """RFC 2047 B-words, one per run of characters"""
+    return "".join("=?%s?B?%s?=" % (enc, base64.b64encode(w.encode(enc)).decode())
+                   for w in words)
+
+
+def part(ctype, body, extra=b""):
+    """a MIME part: its headers, a blank line, its body"""
+    return b"Content-Type: " + ctype.encode() + CRLF + extra + CRLF + body + CRLF
+
+
+def multipart(sub, parts, boundary="b"):
+    out = ("MIME-Version: 1.0\r\nContent-Type: multipart/%s; boundary=\"%s\"\r\n\r\n"
+           % (sub, boundary)).encode()
+    for p in parts:
+        out += b"--" + boundary.encode() + CRLF + p
+    return out + b"--" + boundary.encode() + b"--" + CRLF
+
+
+PIC = bytes((i * 7919 + 13) % 256 for i in range(15000))       # a 15 KB picture
+PIC64 = base64.b64encode(PIC).decode()
+PIC_LINES = CRLF.join(PIC64.encode()[i:i + 76] for i in range(0, len(PIC64), 76))
+PDF = base64.b64encode(b"%PDF-1.4 pretend invoice " * 300).decode()
+PIC_PART = part('image/png; name="logo.png"', PIC_LINES,
+                b"Content-Transfer-Encoding: base64\r\n"
+                b'Content-Disposition: attachment; filename="logo.png"\r\n')
+TXT_PART = part('text/plain; charset="utf-8"', b64(TXT), b"Content-Transfer-Encoding: base64\r\n")
+BIG = (TOP + "Subject: pic\r\n").encode() + multipart("mixed", [PIC_PART, TXT_PART])
+
+INNER = b"From: inner@example.net\r\nSubject: fwd inner\r\n\r\ninner body text\r\n"
+
+CASES = [
+    ("plain ASCII mail",
+     (TOP + "Subject: plain\r\n\r\nbody line\r\n").encode(),
+     ["Subject: plain\nFrom: a@example.org\nTo: b@example.org\n\nbody line"], []),
+    ("Outlook-style: B-words + base64 body, gb2312",
+     ("From: %s <lisi@example.cn>\r\nTo: b@example.org\r\nSubject: %s\r\nMIME-Version: 1.0\r\n"
+      'Content-Type: text/plain; charset="gb2312"\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+      "%s\r\n" % (ew(["李四"], "gb2312"), ew(["cmail ", "测试"], "gb2312"),
+                  b64("张工您好，请查收附件。\r\n\r\n此致".encode("gb2312")).decode())).encode(),
+     ["Subject: cmail 测试\nFrom: 李四 <lisi@example.cn>\nTo: b@example.org\n\n张工您好，请查收附件。\n\n此致"],
+     ["=?gb2312?"]),
+    ("Q-words (space between words dropped) + 8-bit UTF-8 body",
+     ("From: =?UTF-8?Q?Zhang_San?= <zsan@example.org>\r\nReply-To: other@example.net\r\n"
+      "To: b@example.org\r\n"
+      "Subject: =?UTF-8?Q?cmail=20=E6=B5=8B=E8=AF=95?= =?UTF-8?Q?_report?=\r\n\r\n"
+      "8位正文，不需要编码。\r\n").encode(),
+     ["Subject: cmail 测试 report\nFrom: Zhang San <zsan@example.org>\n"
+      "Reply-To: other@example.net\nTo: b@example.org\n\n8位正文，不需要编码。"],
+     ["=?UTF-8?Q?"]),
+    ("encoded word folded before its final ?= (Outlook)",
+     ("Subject: %s\r\n %s\r\nFrom: x@y.z\r\n\r\nbody\r\n"
+      % (ew(["张工"], "gb2312"), ew(["您好"], "gb2312"))).encode(),
+     ["Subject: 张工您好\n"], []),
+    ("quoted-printable body with a soft line break",
+     (TOP + "Subject: qp\r\n" + 'Content-Type: text/plain; charset="utf-8"\r\n'
+      "Content-Transfer-Encoding: quoted-printable\r\n\r\nCaf=C3=A9 =3D ok=\r\nnext\r\n").encode(),
+     ["Café = oknext"], []),
+    ("HTML only: visible text, no markup, script, style or entities",
+     (TOP + "Subject: html\r\n" + 'Content-Type: text/html; charset="utf-8"\r\n'
+      "Content-Transfer-Encoding: quoted-printable\r\n\r\n").encode()
+     + b'<html><head><style>p{color:red}</style><script>alert(1)</script></head>'
+       b'<body>\r\n<div>\r\n<p>Caf=C3=A9 &amp; &lt;b&gt;&#65292;hi<br>second&nbsp;line</p></body></html>',
+     ["Café & <b>，hi\nsecond line"],
+     ["<div", "<p>", "alert(1)", "color:red", "&nbsp;", "&amp;", "&#65292;", "<style", "<script"]),
+    ("multipart/alternative: the plain part, not the HTML",
+     (TOP + "Subject: alt\r\n").encode()
+     + multipart("alternative", [part('text/plain; charset="utf-8"', b"plain version"),
+                                 part('text/html; charset="utf-8"', b"<p>html only words</p>")]),
+     ["plain version"], ["html only words"]),
+    ("no plain part anywhere: the HTML is used",
+     (TOP + "Subject: mix\r\n").encode()
+     + multipart("mixed", [part("image/png", b64(bytes(200)), b"Content-ID: <img1@example>\r\n"),
+                           part('text/html; charset="utf-8"', b"<div>only html text</div>")]),
+     ["only html text"], ["[attachments"]),
+    ("a 15 KB picture ahead of the text part",
+     BIG,
+     [TXT, "[attachments not shown: image/png logo.png (15 KB)]"], [PIC64[:40]]),
+    ("nothing but a PDF attachment",
+     (TOP + "Subject: pdf\r\n").encode()
+     + multipart("mixed", [part('application/pdf; name="invoice.pdf"', PDF.encode(),
+                                b"Content-Transfer-Encoding: base64\r\n"
+                                b'Content-Disposition: attachment; filename="invoice.pdf"\r\n')]),
+     ["[attachments not shown: application/pdf invoice.pdf"], [PDF[:40]]),
+    ("forwarded message, with its own attachment",
+     (TOP + "Subject: outer\r\n").encode()
+     + multipart("mixed", [part("message/rfc822", INNER),
+                           part("application/zip", b64(b"PK\x03\x04zip"),
+                                b'Content-Disposition: attachment; filename="patch.zip"\r\n'
+                                b"Content-Transfer-Encoding: base64\r\n")]),
+     ["inner body text", "[attachments not shown: application/zip patch.zip"], []),
+    ("8-bit UTF-8 labelled ISO-8859-1 is kept",
+     (TOP + "Subject: mis\r\n" + 'Content-Type: text/plain; charset="iso-8859-1"\r\n\r\n'
+      "标签是 latin1，其实是 UTF-8。").encode(),
+     ["标签是 latin1，其实是 UTF-8。"], []),
+    ("real Latin-1 is converted",
+     (TOP + "Subject: l1\r\n" + 'Content-Type: text/plain; charset="iso-8859-1"\r\n\r\n').encode()
+     + "Café Français".encode("iso-8859-1"),
+     ["Café Français"], []),
+    ("unknown charset: valid UTF-8 kept, the rest becomes ?",
+     (TOP + "Subject: unk\r\n" + 'Content-Type: text/plain; charset="x-no-such-charset"\r\n\r\n').encode()
+     + "可读的 UTF-8 ".encode() + "中文".encode("gb2312"),
+     ["可读的 UTF-8 ????"], ["中文"]),
+    ("NUL and control bytes in the body",
+     (TOP + "Subject: nul\r\n\r\n").encode() + b"before\x00after\x01\x07b\r\n",
+     ["beforeafterb"], ["\x00", "\x01", "\x07"]),
+    ("invalid UTF-8 in a UTF-8 body",
+     (TOP + "Subject: bad\r\n" + 'Content-Type: text/plain; charset="utf-8"\r\n\r\n').encode()
+     + b"ok \xff\xfe end\r\n",
+     ["ok ?? end"], []),
+    ("header hygiene: signatures and transport headers out, 2 of 3 Received kept",
+     b"DKIM-Signature: v=1; b=secret\r\nReturn-Path: <x@y>\r\nReceived: r1\r\nReceived: r2\r\n"
+     b"Received: r3\r\nFrom: a@example.org\r\nSubject: hyg\r\nX-Mailer: MyMailer 1.0\r\n"
+     b"Content-Type: text/plain\r\nContent-Transfer-Encoding: 8bit\r\n\r\nbody\r\n",
+     ["Received: r1\n", "r2", "X-Mailer: MyMailer 1.0", "\n\nbody"],
+     ["DKIM", "secret", "Return-Path", "Content-Transfer-Encoding", "r3"]),
+    ("header block only (no blank line)",
+     b"Subject: only\r\nFrom: x",
+     ["Subject: only\nFrom: x\n\n"], []),
+    ("no headers at all: the whole message is the body",
+     b"\r\nbody only\r\n",
+     ["\nbody only"], []),
+    ("lone LF line ends",
+     b"Subject: lf\nFrom: x@y.z\n\nline one\nline two\n",
+     ["Subject: lf\nFrom: x@y.z\n\nline one\nline two"], []),
+    ("no Subject header",
+     b"From: x@y.z\r\n\r\nbody\r\n",
+     ["From: x@y.z\n\nbody"], ["Subject"]),
+    ("plain text: blank runs collapse, no trailing spaces",
+     (TOP + "Subject: ws\r\n\r\nl1\r\n\r\n\r\n\r\nl2  \r\n   \r\nl3   x").encode(),
+     ["\nl1\n\nl2\n\nl3   x"], []),
+    ("a 10000-byte Subject is cut, the body still follows",
+     (TOP + "Subject: " + "s" * 10000 + "\r\n\r\nbody\r\n").encode(),
+     ["Subject: " + "s" * 500 + "\nFrom: a@example.org\nTo: b@example.org\n\nbody"], []),
+    ("base64 without padding",
+     (TOP + "Subject: b64\r\nContent-Transfer-Encoding: base64\r\n\r\n").encode()
+     + b64("hello world").rstrip(b"="),
+     ["hello world"], []),
+    ("multipart without the closing boundary",
+     (TOP + "Subject: unc\r\n" + 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="u"\r\n\r\n'
+      "--u\r\nContent-Type: text/plain\r\n\r\nstill here\r\n").encode(),
+     ["still here"], []),
+    ("malformed encoded words stay as written",
+     b"Subject: =?utf-8?B?!!!?= =?x?Z?abc?= ok\r\n\r\nbody\r\n",
+     ["Subject: =?utf-8?B?!!!?= =?x?Z?abc?= ok\n"], []),
+    ("stray < in HTML is text; script content is not",
+     (TOP + "Subject: s\r\nContent-Type: text/html\r\n\r\n").encode()
+     + b"a <3 b <b>bold</b> <no-close <script>x</script>end",
+     ["a <3 b bold <no-close end"], ["<b>", "<script>", "x<"]),
+    ("entities: named, numeric, unknown, unterminated",
+     (TOP + "Subject: e\r\nContent-Type: text/html\r\n\r\n").encode()
+     + "&#20013;&#x6587; &copy; &unknown; &amp".encode(),
+     ["中文 © &unknown; &amp"], []),
+]
+
+for charset, codec, sample in [
+        ("big5", "big5", "繁體中文測試"),
+        ("shift_jis", "shift_jis", "日本語テキスト"),
+        ("iso-2022-jp", "iso-2022-jp", "日本語の本文"),
+        ("euc-kr", "euc_kr", "한국어 텍스트"),
+        ("windows-1252", "cp1252", "Smart “quotes” — € 10"),
+        ("gb2312", "gbk", "喆"),                # a GBK character under a GB2312 label
+        ("GB_2312-80", "gbk", "喆"),
+        ("ks_c_5601-1987", "euc_kr", "한국어"),
+        ("windows-31j", "cp932", "日本語"),
+]:
+    CASES.append(("charset %s" % charset,
+                  (TOP + "Subject: cs\r\n" + 'Content-Type: text/plain; charset="%s"\r\n'
+                   "Content-Transfer-Encoding: base64\r\n\r\n" % charset).encode()
+                  + b64(sample.encode(codec)) + CRLF,
+                  [sample], []))
+
+print("A. mail shapes")
+POOL = []
+for name, msg, wants, bans in CASES:
+    POOL.append(msg)
+    out = text(msg)
+    miss = [w for w in wants if w not in out]
+    found = [b for b in bans if b in out]
+    check("A: " + name, not miss and not found,
+          "missing=%r found=%r text=%r" % (miss, found, out[:400]))
+check("A: exactly two Received lines are kept",
+      text(CASES[16][1]).count("Received:") == 2, text(CASES[16][1])[:200])
+
+print("A. caps, size, depth")
+for cap in (0, 1, 3, 10, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 16384):
+    r, (out,) = extract([BIG], cap)
+    ok = r is not None and r.returncode == 0 and not r.stderr and len(out) <= cap
+    if cap >= 64:
+        try:
+            out.decode("utf-8")
+        except UnicodeDecodeError:
+            ok = False
+        ok = ok and b"\x00" not in out and out.startswith(b"Subject: pic")
+    else:
+        ok = ok and out == BIG[:cap]           # too small to structure: the raw prefix
+    check("A: cap %d" % cap, ok, repr(out[:80]))
+
+r, (out,) = extract([(TOP + "Subject: big\r\n\r\n").encode() + (b"x" * 99 + b"\r\n") * 11000])
+check("A: a 1.1 MB body → at most 16384 bytes, subject first",
+      len(out) <= 16384 and out.startswith(b"Subject: big"), len(out))
+
+# the MIME parser stops walking 32 levels deep (C-6 hardening); the text of
+# a realistic nesting must still be found, a deeper one must not crash
+node = part('text/plain; charset="utf-8"', b"deep text")
+deep = []
+for i in range(60):
+    node = part('multipart/mixed; boundary="d%d"' % i,
+                b"--d%d\r\n" % i + node + b"--d%d--\r\n" % i)
+    if i == 19:
+        deep.append(node)
+deep.append(node)
+r, outs = extract(deep)
+check("A: 20 nested multiparts: the innermost text is found",
+      r.returncode == 0 and not r.stderr and b"deep text" in outs[0], outs[0][:120])
+check("A: 60 nested multiparts: no sanitizer report, valid text",
+      len(outs) == 2 and b"\x00" not in outs[1] and valid_utf8(outs[1]),
+      outs[1][:120])
+del outs
+
+t0 = time.time()
+many = (TOP + "Subject: many\r\n").encode() + multipart("mixed", [
+    part("application/octet-stream", b64(b"data%d" % i),
+         b'Content-Disposition: attachment; filename="f%d.bin"\r\n'
+         b"Content-Transfer-Encoding: base64\r\n" % i) for i in range(5000)])
+r, (out,) = extract([many])
+out = out.decode("utf-8")
+check("A: 5000 attachments: five named, the rest counted, in time",
+      r.returncode == 0 and out.count(".bin") == 5 and "+4995 more" in out
+      and len(out) <= 16384 and time.time() - t0 < 20,
+      "%d bytes, %.1fs, %r" % (len(out), time.time() - t0, out[-200:]))
+
+# ---------- B. any input ----------
+NAMES = [b"Subject: plain value", b"From: x@y.z", b"Received: from somewhere",
+         b"Subject: =?utf-8?B?" + b64("测试") + b"?=", b"Subject: =?x?Z?abc?=",
+         b"Subject: =?utf-8?B?!!!?=", b":no name", b"no colon", b" leading continuation",
+         b"\tcontinuation\tvalue", b"X-Long: " + b"v" * 300, b"X-Null: a\x00b",
+         b"Subject: =?gb2312?B?" + b64("测试".encode("gb2312")) + b"?=", b"",
+         b"Subject: =?utf-8?Q?cmail=20=E6=B5=8B=E8=AF=95?=", b"Subject: =?utf-8?B?/w==?=",
+         b"DKIM-Signature: v=1; b=" + b64(bytes(300)), b"Content-Type: text/plain"]
+CHARSETS = ["utf-8", "UTF-8", "gb2312", "gbk", "gb18030", "big5", "shift_jis", "iso-2022-jp",
+            "euc-kr", "windows-1252", "iso-8859-1", "us-ascii", "", "x-no-such", "utf-8*en",
+            '"utf-8"', "GB_2312-80", "utf-16", "utf-7", "=?.?="]
+ENCODINGS = ["base64", "quoted-printable", "7BIT", "8bit", "binary", "x-uuencode", "", "BASE64"]
+TEXTS = ["hello world", "张工您好，请查收附件。", "Café Français", "日本語テキスト", "한국어 텍스트",
+         "<b>bold</b> &amp; more <script>x</script>", "a" * 3000, "", "=?utf-8?B?/w==?=",
+         "<!-- c --><P>x &nbsp;y</P>", "a\r\n\r\n\r\n \r\nb"]
+
+
+def rand_headers(rng):
+    out = b""
+    for _ in range(rng.randint(0, 8)):
+        out += rng.choice(NAMES) + rng.choice([b"\r\n", b"\n"])
+    return out + rng.choice([b"\r\n", b"\n", b"", b"\r\n\r\n"])
+
+
+def rand_part(rng, depth):
+    kind = rng.choice(["text", "text", "text", "html", "image", "pdf", "calendar", "rfc822",
+                       "multipart", "multipart", "junk"])
+    if kind == "multipart":
+        bnd = rng.choice(["b", "xyz", "=?.?=", "--", "a" * 200, "", "  ", "--b"])
+        n = rng.randint(0, 3) if depth < 6 else 0
+        body = b"".join(b"--" + bnd.encode() + rng.choice([b"\r\n", b"\n"]) + rand_part(rng, depth + 1)
+                        for _ in range(n))
+        if rng.random() < 0.7:
+            body += b"--" + bnd.encode() + b"--\r\n"
+        return (b'Content-Type: multipart/mixed; boundary="' + bnd.encode() + b'"\r\n'
+                + rng.choice([b"\r\n", b"\n"]) + body)
+    if kind == "rfc822":
+        return b"Content-Type: message/rfc822\r\n\r\n" + rand_mail(rng, depth + 1)
+    raw = rng.choice(TEXTS)
+    try:
+        data = raw.encode(rng.choice(["utf-8", "gb2312", "gbk", "big5", "cp1252", "latin-1",
+                                      "shift_jis", "euc-kr", "iso-2022-jp"]))
+    except UnicodeEncodeError:
+        data = raw.encode("utf-8")
+    enc = rng.choice(ENCODINGS)
+    if enc == "base64":
+        body = b64(data) if rng.random() < 0.8 else data          # wrongly labelled, why not
+        if rng.random() < 0.3:
+            body = body.replace(b"=", b"")
+    elif enc == "quoted-printable":
+        body = quopri.encodestring(data) if rng.random() < 0.8 else data
+    else:
+        body = data
+    if rng.random() < 0.3:
+        body += bytes(rng.getrandbits(8) for _ in range(rng.randint(1, 40)))
+    tpl = rng.choice(['text/plain; charset="%s"', 'text/plain; charset=%s', "text/plain",
+                      "text/html", "image/png", "application/pdf", "text/calendar", "garbage",
+                      "", 'text/html; charset="%s"'])
+    ctype = tpl % rng.choice(CHARSETS) if "%s" in tpl else tpl
+    head = b"Content-Type: " + ctype.encode() + b"\r\n"
+    if rng.random() < 0.8:
+        head += b"Content-Transfer-Encoding: " + enc.encode() + b"\r\n"
+    if rng.random() < 0.3:
+        head += rng.choice([b'Content-Disposition: attachment; filename="f.bin"\r\n',
+                            b'Content-Disposition: attachment; filename="?\r\n',
+                            b"Content-Disposition: attachment; filename=\"" + b64("文件名".encode("gb2312")) + b"\"\r\n",
+                            b"Content-ID: <cid@example>\r\n"])
+    return head + rng.choice([b"\r\n", b"\n"]) + body
+
+
+def rand_mail(rng, depth=0):
+    return rand_headers(rng) + rand_part(rng, depth)
+
+
+def mutate(rng, m):
+    """a valid mail with random damage: flipped, deleted, inserted, duplicated bytes"""
+    m = bytearray(m)
+    for _ in range(rng.randint(1, 30)):
+        if not m:
+            break
+        i, k = rng.randrange(len(m)), rng.random()
+        if k < 0.4:
+            m[i] = rng.getrandbits(8)
+        elif k < 0.6:
+            del m[i:i + rng.randint(1, 200)]
+        elif k < 0.8:
+            m[i:i] = bytes(rng.getrandbits(8) for _ in range(rng.randint(1, 50)))
+        else:
+            j = min(len(m), i + rng.randint(1, 400))
+            m[i:i] = m[i:j]
+    return bytes(m)
+
+
+def broken(cap, out):
+    if len(out) > cap:
+        return "longer than cap"
+    if cap < 64:
+        return None                          # raw prefix: nothing is promised
+    if b"\x00" in out:
+        return "contains NUL"
+    if not valid_utf8(out):
+        return "not UTF-8"
+    return None
+
+
+BATCHES = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+print("B. random and damaged input (%d messages)" % (BATCHES * 40))
+CAPS = [64, 65, 100, 333, 1000, 4096, 4097, 8192, 16384]
+for batch in range(BATCHES):
+    cap = CAPS[batch % len(CAPS)]
+    msgs = []
+    for j in range(40):
+        rng = random.Random(1000 * batch + j)
+        msgs.append(mutate(rng, rng.choice(POOL)) if j % 2 else rand_mail(rng))
+    r, outs = extract(msgs, cap)
+    why = []
+    if r is None:
+        why.append("harness timed out")
+    else:
+        if r.returncode != 0 or r.stderr:
+            why.append("exit %d, stderr %r" % (r.returncode, r.stderr[-200:]))
+        if len(outs) != len(msgs):
+            why.append("%d of %d results" % (len(outs), len(msgs)))
+        for m, out in zip(msgs, outs):
+            b = broken(cap, out)
+            if b:
+                why.append(b)
+                break
+    if why:                                   # pin the message down, keep it
+        for k, m in enumerate(msgs):
+            r1, o1 = extract([m], cap)
+            if r1 is None or r1.returncode != 0 or r1.stderr or (o1 and broken(cap, o1[0])):
+                with open(os.path.join(W, "FAIL-b%d-m%d.eml" % (batch, k)), "wb") as f:
+                    f.write(m)
+                why.append("message %d saved as FAIL-b%d-m%d.eml" % (k, batch, k))
+                break
+    check("B: batch %02d: 20 random + 20 damaged mails, cap %d" % (batch, cap), not why,
+          "; ".join(why))
+
+if not failed:
+    shutil.rmtree(W)
+else:
+    print("kept " + W)
+print("\n%d passed, %d failed" % (passed, failed))
+sys.exit(1 if failed else 0)

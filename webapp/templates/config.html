@@ -139,7 +139,7 @@
           <span class="switch-label" id="spamStateText">{{if eq .Cfg.SpamFilter 1}}已开启{{else}}已关闭{{end}}</span>
         </div>
         <input type="hidden" name="spam_filter" id="spamFilterVal" value="{{.Cfg.SpamFilter}}">
-        <label>spam_api_timeout — 垃圾分类 API 超时(秒,失败即投收件箱)</label>
+        <label>spam_api_timeout — 垃圾分类 API 超时(秒,超时即投收件箱)</label>
         <input type="number" name="spam_api_timeout" value="{{.Cfg.SpamApiTimeout}}">
       </div>
       <div>
@@ -154,7 +154,10 @@
         <code>{"decision": "clean"|"junk"|"spam", "score": 0.0-1.0}</code>
         ——位于 choices[0].message.content 或响应体顶层)。其他专有接口格式不受支持。
         任何调用失败/超时/输出不可解析一律投递收件箱(fail-open),
-        分类只会把邮件路由到垃圾邮件文件夹,永不拒收或删除。</p>
+        分类只会把邮件路由到垃圾邮件文件夹,永不拒收或删除。<br>
+        发给模型的是邮件<b>解码后的文本</b>:主题与正文(base64/quoted-printable 解码并转 UTF-8,
+        HTML 去标签),附件内容不发送,只在末尾列出类型和文件名,超过 16 KiB 的部分截断。
+        带推理过程的模型一次判定可能要十几秒,超时不宜设得太短。</p>
       </div>
     </div>
     <button type="submit">保存决策模型</button>

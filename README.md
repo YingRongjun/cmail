@@ -33,7 +33,7 @@
 | SMTP AUTH | LOGIN/PLAIN(仅 TLS 连接提供);登录名兼容 `user@本域`(自动剥离本域后缀);与 IMAP/POP3/管理台共用认证失败限速 |
 | 出站直投 relay | 认证会话可发外域:MX 解析(自实现 UDP DNS)→ 25 端口投递 → 机会式 STARTTLS;磁盘队列 + 指数退避重试(5 分钟起步,48 小时放弃)→ 永久失败自动退信;出站邮件 **DKIM 签名**(rsa-sha256 relaxed/relaxed) |
 | 灰名单 | 入站 MX 邮件严格三元组(来源 /24 + 发件人 + 收件人):未知三元组 450,正规 MTA 重试自动转正白名单;`cmailctl greylist [list\|clear\|allow]` 管理;可整体关闭 |
-| 决策模型外挂 | DATA 接收后调用 **OpenAI 兼容 API** 做内容级分类(如本地部署的开源模型):响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
+| 决策模型外挂 | DATA 接收后调用 **OpenAI 兼容 API** 做内容级分类(如本地部署的开源模型),送给模型的是**解码后的文本**(主题与正文转 UTF-8、HTML 去标签;附件只列出文件名,不送内容;上限 16 KiB):响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
 | 软删除留痕 | 客户端删除(EXPUNGE/POP3 DELE)**不物理删除**,消息移入 `<用户根>/.retention/<文件夹>/` 保留(带删除时间戳与标志),并写审计日志;服务器自身实现 `UID EXPUNGE`(RFC 4315) |
 | TLS 证书自动化 | 管理台修改域名/主机名保存时**自动重签自签名证书**(CN=主机名,SAN 覆盖域名),旧证书保留 `.bak-<时间戳>` 留痕 |
 | 邮箱配额 | `mailbox_quota` 支持 `5G`/`512M`/`500K`/字节 等写法(config.json 保留原样,webui 人可读显示):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
@@ -184,7 +184,7 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "spam_api_url":    "",                       // OpenAI 兼容端点
     "spam_api_key":    "",
     "spam_api_model":  "",
-    "spam_api_timeout": 5,
+    "spam_api_timeout": 20,                      // 秒;超时即投收件箱
     "dkim_key":        "./certs/dkim.key"
 }
 ```
@@ -199,6 +199,7 @@ src/                 C 服务端(cmaild + cmailctl)
   smtp.c pop3.c imap.c  三协议服务器
   outbound.c            出站直投 relay(队列/重试/退信/DKIM)
   greylist.c spam.c     灰名单 / 决策模型客户端
+  spamtext.c            送给决策模型的文本:解码头与正文、转 UTF-8、去标签
   maildir.c auth.c      Maildir++ 存储 / 用户认证
   config.c util.c log.c sha256.c mime.c tls.c dns.c dkim.c
 webapp/              Go 管理台(纯标准库) + templates/
@@ -213,7 +214,7 @@ tests/               端到端协议/安全/回归测试套件(见下)
 `tests/` 内含端到端协议测试(SMTP/POP3/IMAP 全命令与错误路径)、TLS 专项、
 Web 管理台功能测试(CSRF/防篡改)、加固回归(限速/UID 高水位/UIDPLUS/
 软删除/证书重签)、ASan/LSan 全流量插桩复检(0 泄漏),以及灰名单 23 项、
-垃圾分类端到端、配置页渲染断言等专项套件。
+垃圾分类端到端、分类用文本提取(编码/附件/随机输入的属性测试)、配置页渲染断言等专项套件。
 
 垃圾分类套件的 M-1 锚定用例(`spam_api_url` 配满 511 字符、走默认端口;
 `tests/test_spam_asan.sh --mutant` 可验证该用例确实能抓到修复前的栈越界)

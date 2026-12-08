@@ -8,13 +8,18 @@
  *                          {"role":"user","content":<mail text>}],
  *              "temperature": 0}
  *            Authorization: Bearer <spam_api_key> when a key is set.
+ *            <mail text> is the readable text of the message — headers and
+ *            the decoded body, no attachment bytes (spamtext.c) — cut at
+ *            SPAM_CONTENT_LIMIT bytes.
  *   response: either an OpenAI-style body whose choices[0].message.content
  *             is a JSON object, or a flat JSON object with the fields:
  *               {"decision": "clean"|"junk"|"spam", "score": 0.0-1.0}
  *   semantics: ANY failure — disabled, connection/timeout, HTTP error,
  *              unparseable output — is fail-open: the mail is delivered to
  *              INBOX. The classifier can only route mail to the Junk
- *              mailbox, never reject or delete it.
+ *              mailbox, never reject or delete it. A timeout gets its own
+ *              log line (it used to read as an unparseable response), and
+ *              every decision is logged with the time it took.
  */
 #include "common.h"
 #include "cJSON.h"
@@ -116,20 +121,48 @@ static int spam_tcp_connect(const char *host, int port, int timeout_sec)
 /* write all bytes through the raw fd (http) or the TLS session (https).
  * fd_write_all alone would push PLAINTEXT into an established TLS
  * session — the server drops the connection and the read side sees a
- * silent EOF (this is exactly what happened against api.deepseek.com). */
+ * silent EOF (this is exactly what happened against api.deepseek.com).
+ * Returns 0, -1 on a write error, -2 when SO_SNDTIMEO ran out. */
 static int spam_write_all(int fd, SSL *ssl, const void *buf, size_t len)
 {
-    if (!ssl)
-        return fd_write_all(fd, buf, len);
+    if (!ssl) {
+        if (fd_write_all(fd, buf, len) == 0)
+            return 0;
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
     const char *p = buf;
     size_t off = 0;
     while (off < len) {
         int n = SSL_write(ssl, p + off, (int)(len - off));
-        if (n <= 0)
-            return -1;
+        if (n <= 0) {
+            int err = SSL_get_error(ssl, n);
+            return (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+                       ? -2 : -1;
+        }
         off += (size_t)n;
     }
     return 0;
+}
+
+/* spam_write_all for the request, reporting a timed-out write through
+ * *wtimeout as well (the caller then names the cause in its log line) */
+static int spam_send(int fd, SSL *ssl, const void *buf, size_t len, int *wtimeout)
+{
+    int r = spam_write_all(fd, ssl, buf, len);
+    if (r == -2) {
+        *wtimeout = 1;
+        r = -1;
+    }
+    return r;
+}
+
+/* seconds since t0 (monotonic) */
+static double since_s(const struct timespec *t0)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)(now.tv_sec - t0->tv_sec) +
+           (double)(now.tv_nsec - t0->tv_nsec) / 1e9;
 }
 
 /* Cloud APIs (DeepSeek among them) answer with Transfer-Encoding: chunked
@@ -252,7 +285,8 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
     if (!cfg->spam_filter || !cfg->spam_api_url[0])
         return -1;                       /* disabled: no check */
 
-    size_t clen = len < SPAM_CONTENT_LIMIT ? len : SPAM_CONTENT_LIMIT;
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
 
     /* build request JSON (cJSON escapes the mail text safely) */
     cJSON *req = cJSON_CreateObject();
@@ -263,14 +297,13 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                                                    : "laya");
     cJSON *msgs = cJSON_AddArrayToObject(req, "messages");
     {
-        /* mail text truncated to SPAM_CONTENT_LIMIT */
-        char *text = malloc(clen + 1);
+        /* the readable text of the mail (decoded headers and body, no
+         * attachment bytes), truncated to SPAM_CONTENT_LIMIT */
+        char *text = spam_text_extract(msg, len, SPAM_CONTENT_LIMIT);
         if (!text) {
             cJSON_Delete(req);
             return -1;
         }
-        memcpy(text, msg, clen);
-        text[clen] = 0;
         cJSON *sys = cJSON_CreateObject();
         cJSON_AddStringToObject(sys, "role", "system");
         cJSON_AddStringToObject(sys, "content", SPAM_SYSTEM_PROMPT);
@@ -297,7 +330,10 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
         return -1;
     }
 
-    int fd = spam_tcp_connect(host, port, cfg->spam_api_timeout);
+    /* the connect phase keeps its own short limit, so raising
+     * spam_api_timeout for a slow model does not also make an unreachable
+     * API hold every inbound mail that long */
+    int fd = spam_tcp_connect(host, port, SPAM_CONNECT_TIMEOUT_MS / 1000);
     if (fd < 0) {
         free(body);
         log_msg(LOG_ERROR, "spam: API %s unreachable, failing open",
@@ -320,8 +356,17 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
         SSL_set_fd(ssl, fd);
         SSL_set_tlsext_host_name(ssl, host);
         SSL_set1_host(ssl, host);
-        if (SSL_connect(ssl) != 1) {
-            log_msg(LOG_ERROR, "spam: TLS to API failed, failing open");
+        int cr = SSL_connect(ssl);
+        if (cr != 1) {
+            /* a blocking socket whose SO_RCVTIMEO/SO_SNDTIMEO ran out shows
+             * up here as a retryable error */
+            int se = SSL_get_error(ssl, cr);
+            if (se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE)
+                log_msg(LOG_ERROR,
+                        "spam: API TLS handshake timed out after %.1fs (limit %ds), failing open",
+                        since_s(&t0), cfg->spam_api_timeout);
+            else
+                log_msg(LOG_ERROR, "spam: TLS to API failed, failing open");
             SSL_free(ssl);
             SSL_CTX_free(sctx);
             close(fd);
@@ -344,7 +389,7 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
                           "Connection: close\r\n"
                           "Content-Length: %zu\r\n",
                           path, host, blen);
-        int wfail = 0;
+        int wfail = 0, wtimeout = 0;
         if (hl < 0 || (size_t)hl >= sizeof hdr) {
             if (ssl) SSL_free(ssl);
             if (sctx) SSL_CTX_free(sctx);
@@ -366,36 +411,57 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
             if (al < 0 || (size_t)al >= sizeof auth) {
                 wfail = 1;
             } else {
-                wfail = (spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
-                         spam_write_all(fd, ssl, auth, (size_t)al) < 0);
+                wfail = (spam_send(fd, ssl, hdr, (size_t)hl, &wtimeout) < 0 ||
+                         spam_send(fd, ssl, auth, (size_t)al, &wtimeout) < 0);
             }
         } else {
-            wfail = spam_write_all(fd, ssl, hdr, (size_t)hl) < 0 ||
-                    spam_write_all(fd, ssl, "\r\n", 2) < 0;
+            wfail = spam_send(fd, ssl, hdr, (size_t)hl, &wtimeout) < 0 ||
+                    spam_send(fd, ssl, "\r\n", 2, &wtimeout) < 0;
         }
-        wfail = wfail || spam_write_all(fd, ssl, body, blen) < 0;
+        wfail = wfail || spam_send(fd, ssl, body, blen, &wtimeout) < 0;
         free(body);
         if (wfail) {
             if (ssl) SSL_free(ssl);
             if (sctx) SSL_CTX_free(sctx);
             close(fd);
-            log_msg(LOG_ERROR, "spam: API write failed, failing open");
+            if (wtimeout)
+                log_msg(LOG_ERROR,
+                        "spam: API write timed out after %.1fs (limit %ds), failing open",
+                        since_s(&t0), cfg->spam_api_timeout);
+            else
+                log_msg(LOG_ERROR, "spam: API write failed, failing open");
             return -1;
         }
     }
 
     /* read the whole response (Connection: close ⇒ EOF terminates) */
     Buf resp = {0};
+    int timed_out = 0;
     {
         char rbuf[8192];
         ssize_t n;
         for (;;) {
-            if (ssl)
+            if (ssl) {
                 n = SSL_read(ssl, rbuf, sizeof rbuf);
-            else
+                if (n <= 0) {
+                    /* SO_RCVTIMEO: no answer within spam_api_timeout. Over
+                     * TLS it surfaces as a retryable error — errno alone
+                     * is not reliable there — so ask SSL_get_error first */
+                    int err = errno;
+                    int se = SSL_get_error(ssl, n);
+                    if (se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE ||
+                        (se == SSL_ERROR_SYSCALL && (err == EAGAIN || err == EWOULDBLOCK)))
+                        timed_out = 1;
+                    break;
+                }
+            } else {
                 n = recv(fd, rbuf, sizeof rbuf, 0);
-            if (n <= 0)
-                break;
+                if (n <= 0) {
+                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+                        timed_out = 1;
+                    break;
+                }
+            }
             buf_append(&resp, rbuf, (size_t)n);
             if (resp.len > 1024 * 1024)
                 break;                   /* absurd: stop reading */
@@ -404,6 +470,14 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
     if (ssl) SSL_free(ssl);
     if (sctx) SSL_CTX_free(sctx);
     close(fd);
+
+    if (timed_out) {
+        log_msg(LOG_ERROR,
+                "spam: API response timed out after %.1fs (limit %ds, %zu bytes received), failing open",
+                since_s(&t0), cfg->spam_api_timeout, resp.len);
+        buf_free(&resp);
+        return -1;
+    }
 
     http_dechunk(&resp);
 
@@ -458,7 +532,7 @@ int spam_classify(const Config *cfg, const char *msg, size_t len,
         log_msg(LOG_ERROR, "spam: API decision unparseable, failing open");
         return -1;
     }
-    log_msg(LOG_INFO, "spam: API decision %d (score %.2f) via %s",
-            *decision, *score, proto);
+    log_msg(LOG_INFO, "spam: API decision %d (score %.2f) via %s in %.2fs",
+            *decision, *score, proto, since_s(&t0));
     return 0;
 }

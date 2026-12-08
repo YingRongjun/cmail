@@ -30,6 +30,6 @@
     "spam_api_url":  "",
     "spam_api_key":  "",
     "spam_api_model": "",
-    "spam_api_timeout": 5,
+    "spam_api_timeout": 20,
     "server_ip":     ""
 }

@@ -33,7 +33,7 @@
  *   "spam_api_url":    "",            e.g. http://127.0.0.1:8000/v1/chat/completions
  *   "spam_api_key":    "",            bearer token, if the API needs one
  *   "spam_api_model":  "laya",        model id at the API
- *   "spam_api_timeout": 5,            seconds; failures deliver to INBOX
+ *   "spam_api_timeout": 20,           seconds; failures deliver to INBOX
  *   "server_ip":       "",            邮箱服务器公网 IP (DNS guide prefill)
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
  *   "web_admin_salt":  "",
@@ -84,7 +84,7 @@ void config_defaults(Config *cfg)
     cfg->spam_api_url[0]    = 0;
     cfg->spam_api_key[0]    = 0;
     snprintf(cfg->spam_api_model, sizeof cfg->spam_api_model, "laya");
-    cfg->spam_api_timeout = 5;
+    cfg->spam_api_timeout = SPAM_API_TIMEOUT_DEFAULT;
     cfg->server_ip[0]   = 0;    /* 邮箱服务器公网 IP, DNS 指南预填用 */
 }
 
@@ -200,7 +200,7 @@ int config_load(const char *path, Config *cfg)
      * wedging the SMTP child forever on a stalled API (web UI validates
      * 1-60; hand-edited config.json gets the same clamp here) */
     if (cfg->spam_api_timeout < 1)
-        cfg->spam_api_timeout = 5;
+        cfg->spam_api_timeout = SPAM_API_TIMEOUT_DEFAULT;
     if (cfg->spam_api_timeout > 60)
         cfg->spam_api_timeout = 60;
     cfg_str(cfg->server_ip,      sizeof cfg->server_ip,      root, "server_ip");

@@ -366,6 +366,16 @@ void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 /* ------------------------------------------------------------------ */
 /* external spam-classification API (decision model, e.g. Laya)        */
 /* ------------------------------------------------------------------ */
+/* built-in spam_api_timeout in seconds — also what a zero or negative
+ * setting is raised to: without a timeout a hung API would wedge the
+ * connection child forever */
+#define SPAM_API_TIMEOUT_DEFAULT 20
+/* readable text of a message for the classifier (spamtext.c): the headers
+ * with their RFC 2047 words decoded, then the decoded UTF-8 text of the
+ * body. Attachment bytes are left out and named in a closing line instead.
+ * Returns a malloc'd NUL-terminated string of at most `cap` bytes (NULL
+ * when out of memory). */
+char *spam_text_extract(const char *msg, size_t len, size_t cap);
 /* classify one received message via the configured API.
  * returns 0 with *decision set: 0 clean, 1 junk, 2 spam;
  * returns -1 when disabled/failed (caller delivers to INBOX — fail open) */
