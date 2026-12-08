@@ -60,6 +60,7 @@ cfg.update({
     "tls_cert": os.path.join(CMAIL, "certs/server.crt"),
     "tls_key": os.path.join(CMAIL, "certs/server.key"),
     "verbose": 0,
+    "spam_filter": 0,       # never the real decision API from a test instance
     "dkim_selector": "mail",
     "dkim_key": os.path.join(WDIR, "certs/dkim.key"),
     "max_conn_per_ip": 32,

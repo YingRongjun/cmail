@@ -31,6 +31,11 @@ cfg.update({"smtp_port": 0, "pop3_port": 0, "imap_port": 0,
             "smtps_port": 1465, "pop3s_port": 1995, "imaps_port": 1993,
             "tls_cert": absp(cfg["tls_cert"]), "tls_key": absp(cfg["tls_key"]),
             "greylist": 0,   # protocol suites cover it in test_greylist.py
+            # the instance inherits the live config, API key included: the
+            # decision model stays off, or every test mail goes to the real
+            # API and one "junk" verdict moves it out of the INBOX the
+            # protocol suites count (test_spam_filter.sh covers it, mocked)
+            "spam_filter": 0,
             "verbose": 0})
 json.dump(cfg, open("config.json", "w"), indent=2)
 PY

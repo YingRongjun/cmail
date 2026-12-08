@@ -84,6 +84,7 @@ cfg.update({
     "tls_key": os.path.join(CMAIL, "certs/server.key"),
     "verbose": 0,
     "greylist": 1,
+    "spam_filter": 0,       # never the real decision API from a test instance
     "max_conn_per_ip": 100,
 })
 json.dump(cfg, open("config.json", "w"))
