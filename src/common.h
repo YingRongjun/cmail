@@ -375,6 +375,11 @@ void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 /* the two wire protocols spam_api_protocol selects between */
 #define SPAM_PROTO_OPENAI "openai"   /* /v1/chat/completions style       */
 #define SPAM_PROTO_JEV    "jev"      /* /v1/systemone (Jev-compatible)   */
+/* the key sent under the Jev-compatible protocol when spam_api_key is
+ * empty: these servers ask for a bearer, and the console says the key may
+ * be left empty. A model server that asks for one and has no key of its
+ * own is served with this */
+#define SPAM_JEV_DEFAULT_KEY "123456"
 /* the three strengths spam_filter_level names; the score each of them
  * files a mail from is in spam.c */
 #define SPAM_LEVEL_STRICT   "strict"    /* 0.30: more caught, more misfiled */

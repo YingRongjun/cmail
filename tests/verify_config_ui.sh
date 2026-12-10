@@ -93,6 +93,7 @@ checks = {
     "决策模型开关": 'id="spamSwitch"' in b and 'name="spam_switch" value="1"' in b
                    and 'name="spam_filter" id="spamFilterVal" value="1"' in b,
     "协议下拉": 'id="spamApiProtocol"' in b and 'value="jev"' in b and "/v1/systemone" in b,
+    "密钥留空的占位": 'id="spamApiKey"' in b and '留空 = 默认密钥 123456' in b and "LAYA_API_KEY" in b,
     "复制按钮": b.count("copybtn") >= 8,
     "OpenAI 备注": "OpenAI" in b,
     "灰名单开关": 'name="greylist"' in b,

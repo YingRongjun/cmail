@@ -143,6 +143,13 @@ shown = bool(sel) and 'value="jev" selected' in sel.group(1)
 helpok = "systemone" in b and "0.90" in b and "未经请求的垃圾邮件" in b
 print("jev shown as selected:", "PASS" if shown else "FAIL", " help text:", "PASS" if helpok else "FAIL")
 assert shown and helpok, (sel.group(1) if sel else None)
+# the key may be left empty: the field says what goes out then, per protocol
+kin = re.search(r'<input\s[^>]*\bname="spam_api_key"[^>]*>', b)
+keyhint = bool(kin) and 'id="spamApiKey"' in kin.group(0) \
+    and 'placeholder="留空 = 默认密钥 123456"' in kin.group(0) \
+    and "keyHint" in b and "不需要密钥的本地服务可留空" in b and "LAYA_API_KEY" in b
+print("key left empty: the field says what is sent:", "PASS" if keyhint else "FAIL")
+assert keyhint, kin.group(0) if kin else None
 form["spam_api_protocol"] = "nonsense"
 st, b, loc = req("POST", "/config/save", form)
 after = json.load(open(os.path.join(WDIR, "config.json")))

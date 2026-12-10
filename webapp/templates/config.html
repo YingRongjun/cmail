@@ -157,7 +157,7 @@
         <label>spam_api_url — 分类 API 地址(仅 MX 入站信调用,失败投收件箱)</label>
         <input type="text" name="spam_api_url" value="{{.Cfg.SpamApiUrl}}" id="spamApiUrl" placeholder="http://127.0.0.1:8000/v1">
         <label>spam_api_key — API 密钥(可空)</label>
-        <input type="password" name="spam_api_key" value="{{.Cfg.SpamApiKey}}">
+        <input type="password" name="spam_api_key" value="{{.Cfg.SpamApiKey}}" id="spamApiKey" placeholder="留空 = 默认密钥 123456">
         <label>spam_api_model — 模型 id(Jev 兼容协议下留空 = 由服务端选择)</label>
         <input type="text" name="spam_api_model" value="{{.Cfg.SpamApiModel}}">
         <p class="muted">⚠️ 两种协议选其一,其余设置共用。<br>
@@ -169,7 +169,8 @@
         HTML 去标签),附件内容不发送,只在末尾列出类型和文件名,超过 16 KiB 的部分截断。
         带推理过程的模型一次判定可能要十几秒,超时不宜设得太短。<br>
         <b>Jev 兼容</b>:TypeSafe Jev,或 laya 的 Jev 兼容接口
-        (<code>http://127.0.0.1:8000/v1/systemone</code>,密钥填服务端设置的 API key)。
+        (<code>http://127.0.0.1:8000/v1/systemone</code>,密钥填服务端设置的 API key;留空则发默认密钥
+        <code>123456</code>——laya 那边把 <code>LAYA_API_KEY</code> 设成它,或不设密钥)。
         模型不生成文字:邮件按字段(主题、发件人、正文、附件清单)组成 state 送出,
         提示词是 cmail 内置的两个问题:<b>①</b>“这是否未经请求的垃圾邮件或群发推广?”(是/否);
         <b>②</b>“正文是哪一类邮件?”——人与人的往来 / 收件人自己账户、订单、账单的通知 / 广告或 newsletter / 诈骗或钓鱼。
@@ -322,18 +323,24 @@
     syncSwitch();
   }
 
-  /* ---- 决策模型协议:地址输入框的提示随协议切换;过滤力度是 Jev 兼容 ---- */
-  /* 协议得分上的阈值,其余协议下置灰                                  */
+  /* ---- 决策模型协议:地址和密钥输入框的提示随协议切换;过滤力度是 Jev  ---- */
+  /* 兼容协议得分上的阈值,其余协议下置灰                                  */
   var spamProto = document.getElementById('spamApiProtocol');
   var spamUrl = document.getElementById('spamApiUrl');
+  var spamKey = document.getElementById('spamApiKey');
   var spamLevel = document.getElementById('spamFilterLevel');
   if (spamProto && spamUrl) {
     var spamHint = {
       openai: 'http://127.0.0.1:8000/v1/chat/completions',
       jev: 'http://127.0.0.1:8000/v1/systemone'
     };
+    var keyHint = {
+      openai: '不需要密钥的本地服务可留空',
+      jev: '留空 = 默认密钥 123456'
+    };
     function syncSpamProto() {
       spamUrl.placeholder = spamHint[spamProto.value] || spamHint.openai;
+      if (spamKey) spamKey.placeholder = keyHint[spamProto.value] || keyHint.openai;
       if (spamLevel) spamLevel.disabled = spamProto.value !== 'jev';
     }
     spamProto.addEventListener('change', syncSpamProto);

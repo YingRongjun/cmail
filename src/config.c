@@ -37,7 +37,9 @@
  *                                     "balanced" (0.50) or "lenient" (0.70)
  *   "spam_api_url":    "",            e.g. http://127.0.0.1:8000/v1/chat/completions
  *                                     or http://127.0.0.1:8000/v1/systemone
- *   "spam_api_key":    "",            bearer token, if the API needs one
+ *   "spam_api_key":    "",            bearer token, if the API needs one;
+ *                                     empty under "jev": the default key
+ *                                     SPAM_JEV_DEFAULT_KEY is sent
  *   "spam_api_model":  "laya",        model id at the API (jev: "" = the
  *                                     server picks its checkpoint itself)
  *   "spam_api_timeout": 20,           seconds; failures deliver to INBOX

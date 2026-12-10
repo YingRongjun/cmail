@@ -205,6 +205,11 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
 **`jev`**:Jev 兼容的 `/v1/systemone` 端点——TypeSafe 的 Jev,或 laya 自带的 Jev 兼容接口
 (本地部署时如 `http://127.0.0.1:8000/v1/systemone`;`spam_api_key` 填服务端设置的 API key,
 `spam_api_model` 留空则由服务端选择检查点,连 Jev 官方接口时填它要求的模型名)。
+`spam_api_key` 可以留空:Jev 协议下留空时 cmail 发送默认密钥 `123456`(`SPAM_JEV_DEFAULT_KEY`),
+所以模型服务端要嘛把密钥设成它(laya:<code>LAYA_API_KEY=123456</code>),要嘛不设密钥——laya 的
+`LAYA_API_KEY` 不设时不校验,设了就必须一致,否则每封都答 401、邮件原样进收件箱(日志里有
+`no API key is set, so the default one was sent`)。OpenAI 协议下留空就是不带 Authorization 头。
+默认密钥是公开的:模型服务请只监听 127.0.0.1,不要用默认密钥暴露到公网。
 这类模型不生成文字:邮件按字段组成 `state`,任务写成带选项说明的问题,回答是每个问题的概率。
 这个协议没有 system 提示词,cmail 内置的提示词是下面两个问题:
 

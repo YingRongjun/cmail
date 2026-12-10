@@ -12,6 +12,8 @@
 # 529 retried, 401/422 and unusable answers failing open, a long body cut to
 # what the state has room for. Cases AE-AH set the filter level
 # (spam_filter_level): the score from which a mail is filed as junk.
+# Cases AI-AL leave the API key empty: the Jev-compatible protocol sends
+# its default key, the OpenAI-compatible one no Authorization at all.
 #
 # check() convention: check <name> <actual> <expected> <detail>
 # Every case measures its own delivery delta against a per-case baseline.
@@ -776,9 +778,55 @@ check "AH: an unknown level means balanced (0.40 in the INBOX, 0.60 out)" \
       "$(inbox_count) $(junk_count)" "$((L_IN_BEFORE + 3)) $((L_JUNK_BEFORE + 4))" "inbox=$(inbox_count) junk=$(junk_count)"
 stop_mock
 
+# ---- AI-AL: the API key left empty (the console says it may be). Under the
+#      Jev-compatible protocol the default key SPAM_JEV_DEFAULT_KEY goes out:
+#      a model server served with it classifies as usual, one served with
+#      another key answers 401 — the mail fails open, and the log says which
+#      key went. Under the OpenAI-compatible protocol an empty key means no
+#      Authorization header at all ----
+restart_jev "{'spam_api_key':'', 'spam_filter_level':'balanced'}" d14.log
+start_mock spam -key 123456
+AI_JUNK_BEFORE=$(junk_count)
+send_mail AI
+sleep 0.5
+N=$(( $(junk_count) - AI_JUNK_BEFORE ))
+check "AI: Jev, no key set: the default key goes — a server served with it classifies → 垃圾邮件 folder" \
+      "$N" "1" "junk delta=$N"
+check "AI: no word of a missing key in the log" "$(grep -ac 'no API key is set' d14.log)" "0"
+stop_mock
+start_mock spam -key testkey123
+AJ_IN_BEFORE=$(inbox_count)
+send_mail AJ
+sleep 0.5
+N=$(( $(inbox_count) - AJ_IN_BEFORE ))
+check "AJ: Jev, no key set, the server wants another key: 401 fails open → INBOX" "$N" "1" "inbox delta=$N"
+check "AJ: the log says the default key went, and what to do about it" \
+      "$(grep -ac 'no API key is set, so the default one was sent' d14.log)" "1" "$(grep -a 'no API key' d14.log | tail -1)"
+stop_mock
+restart_jev "{'spam_api_protocol':'openai',
+              'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions',
+              'spam_api_key':''}" d15.log
+start_mock spam -key 123456
+AK_IN_BEFORE=$(inbox_count)
+send_mail AK
+sleep 0.5
+N=$(( $(inbox_count) - AK_IN_BEFORE ))
+check "AK: OpenAI, no key set: no Authorization header goes — a server that wants one answers 401 → INBOX" \
+      "$N" "1" "inbox delta=$N"
+check "AK: it was the refusal (an error body, fail-open)" "$(grep -ac 'API returned error' d15.log)" "1"
+stop_mock
+restart_jev "{'spam_api_key':'123456'}" d16.log
+start_mock spam -key 123456
+AL_JUNK_BEFORE=$(junk_count)
+send_mail AL
+sleep 0.5
+N=$(( $(junk_count) - AL_JUNK_BEFORE ))
+check "AL: OpenAI, key set: it goes as the bearer → classified → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+stop_mock
+
 # ---- log evidence ----
 echo "---- daemon log (spam decisions, timeouts):"
-grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log d7.log d8.log d9.log d10.log d11.log d12.log d13.log 2>/dev/null | tail -8
+grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log d7.log d8.log d9.log d10.log d11.log d12.log d13.log d14.log d15.log d16.log 2>/dev/null | tail -8
 
 kill "$(cat daemon.pid)" 2>/dev/null || true
 cd / || exit 0

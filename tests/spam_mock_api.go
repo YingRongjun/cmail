@@ -33,8 +33,8 @@
 //     delay / garbage / error as above
 //
 //   flags:
-//     -key <bearer>     Jev requests must carry "Authorization: Bearer <key>",
-//                       or get 401 (as laya and Jev do)
+//     -key <bearer>     requests must carry "Authorization: Bearer <key>",
+//                       or get 401 (as laya and Jev do) — on both endpoints
 //     -score <p>        Jev: answer p for the spam question and 0 for "own
 //                       notice", whatever the mode — the mail's score is p,
 //                       to set it on either side of a filter level
@@ -136,7 +136,7 @@ func main() {
 	notWant := flag.String("notwant", "", "comma-separated strings that must NOT occur in it")
 	wantFile := flag.String("wantfile", "", "file: one string a line that must occur in it")
 	notWantFile := flag.String("notwantfile", "", "file: one string a line that must NOT occur in it")
-	key := flag.String("key", "", "bearer key Jev requests must carry")
+	key := flag.String("key", "", "bearer key requests must carry")
 	answer := flag.Float64("score", 0, "Jev: the probability answered for the spam question (own notice 0)")
 	busy := flag.Int("busy", 0, "refuse the first n Jev requests with -refuse")
 	refuse := flag.Int("refuse", http.StatusServiceUnavailable, "status the -busy refusals answer with")
@@ -267,6 +267,11 @@ func main() {
 		fmt.Printf("%s %s %s\n", time.Now().Format("15:04:05"), r.Method, r.URL.Path)
 		fmt.Printf("content bytes=%d want=%s banned=%s\n", len(mail),
 			auditAll(*want, lines(*wantFile), mail, false), auditAll(*notWant, lines(*notWantFile), mail, true))
+		if *key != "" && r.Header.Get("Authorization") != "Bearer "+*key {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintln(w, `{"error": {"message": "invalid or missing bearer token"}}`)
+			return
+		}
 		if *mode == "error" {
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprintln(w, `{"error": {"message": "mock internal error"}}`)

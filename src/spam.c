@@ -24,6 +24,8 @@
  * question:
  *   request : POST <spam_api_url>  {"model": id, "state": {subject, from,
  *              body, attachments}, "questions": {"is_spam": …, "kind": …}}
+ *            Authorization: Bearer <spam_api_key>, or the default key
+ *            SPAM_JEV_DEFAULT_KEY when none is set.
  *   response: {"answers": {"is_spam": {"noul": P(spam)},
  *               "kind": {"probabilities": {"own_notice": P, …}}},
  *               "usage": {...}}
@@ -496,6 +498,12 @@ static int jev_decision(const Config *cfg, const char *pbody, const char *raw,
             log_msg(LOG_ERROR,
                     "spam: API answered HTTP %d, failing open (body: %.80s)",
                     status, pbody ? pbody : (raw ? raw : "(no response)"));
+        /* refused with the default key: the server wants another one */
+        if (status == 401 && !cfg->spam_api_key[0])
+            log_msg(LOG_ERROR,
+                    "spam: no API key is set, so the default one was sent: "
+                    "set the server's key, or serve the model with \"%s\"",
+                    SPAM_JEV_DEFAULT_KEY);
         cJSON_Delete(root);
         return -1;
     }
@@ -632,7 +640,13 @@ static int spam_http_post(const Config *cfg, const char *body, size_t blen,
             log_msg(LOG_ERROR, "spam: request header too long, failing open");
             return -1;
         }
-        if (cfg->spam_api_key[0]) {
+        /* with no key set, the Jev-compatible protocol sends its default
+         * one; the OpenAI-compatible one sends no Authorization at all, as
+         * before (a local server that needs no key) */
+        const char *key = cfg->spam_api_key;
+        if (!key[0] && !strcmp(cfg->spam_api_protocol, SPAM_PROTO_JEV))
+            key = SPAM_JEV_DEFAULT_KEY;
+        if (key[0]) {
             char auth[400];
             /* the Authorization header (with the blank line that terminates
              * the header block) must go BEFORE the empty line — writing hdr
@@ -641,7 +655,7 @@ static int spam_http_post(const Config *cfg, const char *body, size_t blen,
             int al = snprintf(auth, sizeof auth,
                               "Authorization: Bearer %.300s\r\n"
                               "\r\n",
-                              cfg->spam_api_key);
+                              key);
             if (al < 0 || (size_t)al >= sizeof auth) {
                 wfail = 1;
             } else {
