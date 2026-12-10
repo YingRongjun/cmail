@@ -8,9 +8,12 @@ ASan+UBSan, then runs:
   A. the mail shapes that decide whether the model can read a mail:
      transfer encodings, charsets, RFC 2047 words, markup, attachments,
      forwarded mail, mislabelled and broken input, small caps, big and
-     deeply nested input;
-  B. what must hold for ANY input, on random and mutated messages: no
-     sanitizer report, at most `cap` bytes, valid UTF-8, no NUL byte.
+     deeply nested input — as one text (spam_text_extract, the
+     OpenAI-compatible protocol) and as separate fields (spam_fields_extract,
+     the state of the Jev-compatible protocol, kept to a token budget);
+  B. what must hold for ANY input, on random and mutated messages, for both:
+     no sanitizer report, at most `cap` bytes, valid UTF-8, no NUL byte; for
+     the fields also one line a header field and the token budget.
 
 usage: tests/test_spamtext.py [source tree] [batches]   (default: this repo, 20
        batches of 40 messages; a higher count keeps fuzzing with new seeds)
@@ -19,6 +22,7 @@ import base64
 import os
 import quopri
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -95,6 +99,88 @@ def extract(msgs, cap=16384):
 
 def text(msg, cap=16384):
     return extract([msg], cap)[1][0].decode("utf-8")
+
+
+def fields(msgs):
+    """the harness in --fields mode over a batch:
+    (completed process or None, [(subject, from, body, attachments), ...])"""
+    paths = []
+    for i, m in enumerate(msgs):
+        p = os.path.join(W, "f%d" % i)
+        with open(p, "wb") as f:
+            f.write(m)
+        paths.append(p)
+    try:
+        r = subprocess.run([HARNESS, "--fields"] + paths, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, []
+    outs, pos = [], 0
+    try:
+        for _ in paths:
+            vals = []
+            for _k in range(4):
+                n = int(r.stdout[pos:pos + 8])
+                vals.append(r.stdout[pos + 8:pos + 8 + n])
+                pos += 8 + n
+            outs.append(vals)
+    except ValueError:
+        pass
+    return r, outs
+
+
+def est_tokens(s):
+    """the estimate spamtext.c keeps the state to, written out again here:
+    a CJK character, a symbol of the same width (U+2000-U+2BFF), a digit and
+    a separator next to one is one token; a run of 12 or more ASCII
+    characters without a space that mixes letters and digits is charged
+    whole — a link at half a token a character, anything else at one; any
+    other byte costs 0.28, and the escape a JSON string needs for a quote, a
+    backslash or a line end doubles its byte"""
+    t = 0.0
+    runs = []
+    for m in re.finditer(r"[!-~]+", s):
+        piece = m.group()
+        if len(piece) >= 12 and re.search(r"\d", piece) and re.search(r"[A-Za-z]", piece):
+            t += (0.5 if "://" in piece or piece[:4].lower() == "www." else 1.0) * len(piece)
+            runs.append((m.start(), m.end()))
+    for p, ch in enumerate(s):
+        if any(a <= p < b for a, b in runs):
+            continue
+        o = ord(ch)
+        if o >= 0x80:
+            nbytes = len(ch.encode("utf-8"))
+            wide = 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF \
+                or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x3FFFF or 0x2000 <= o <= 0x2BFF
+            t += 1 if nbytes == 3 and wide else 0.28 * nbytes
+        elif "0" <= ch <= "9" or (
+                ch in " \n-:./,%+#()$" and ((p > 0 and "0" <= s[p - 1] <= "9")
+                                          or (p + 1 < len(s) and "0" <= s[p + 1] <= "9"))):
+            t += 1
+        else:
+            t += 0.28 * (2 if ch in '"\\\n\r\t' else 1)
+    return t
+
+
+def fields_broken(f):
+    """what must hold for the fields of any message; None when it does"""
+    if len(f) != 4:
+        return "%d fields" % len(f)
+    try:
+        sub, frm, body, att = (x.decode("utf-8") for x in f)
+    except UnicodeDecodeError:
+        return "not UTF-8"
+    for x in f:
+        if b"\x00" in x:
+            return "contains NUL"
+        if any(c < 0x20 and c not in (9, 10, 13) for c in x):
+            return "control byte"
+    if any(c in sub + frm for c in "\r\n\t"):
+        return "subject or from is not one line"
+    if len(sub) > 240 or len(frm) > 240 or len(att) > 300:
+        return "a header field or the attachment line is too long"
+    if est_tokens(sub) + est_tokens(frm) + est_tokens(body) + est_tokens(att) + 25 > 900.01:
+        return "over the token budget"
+    return None
 
 
 def valid_utf8(out):
@@ -347,6 +433,105 @@ check("A: 5000 attachments: five named, the rest counted, in time",
       and len(out) <= 16384 and time.time() - t0 < 20,
       "%d bytes, %.1fs, %r" % (len(out), time.time() - t0, out[-200:]))
 
+# ---------- A. the message as fields ----------
+print("A. the message as fields")
+r, outs = fields([c[1] for c in CASES])
+bad = [(c[0], fields_broken(f)) for c, f in zip(CASES, outs) if fields_broken(f)]
+check("A: fields: every mail shape gives four clean fields inside the budget",
+      r is not None and r.returncode == 0 and not r.stderr and len(outs) == len(CASES) and not bad,
+      "%s %r %r" % (r.stderr[-200:] if r else "no run", bad[:3], [x[:40] for x in (outs[0] if outs else [])]))
+
+
+def one_fields(msg):
+    return fields([msg])[1][0]
+
+
+FIELD_CASES = [
+    ("Outlook-style mail: the decoded words, each in its field", CASES[1][1],
+     ["cmail 测试", "李四 <lisi@example.cn>", "张工您好，请查收附件。\n\n此致", ""], ["=?"]),
+    ("HTML only: the visible text is the body", CASES[5][1],
+     ["html", "a@example.org", "Café & <b>，hi\nsecond line", ""], ["<div", "&nbsp;", "<script"]),
+    ("multipart/alternative: the plain part", CASES[6][1],
+     ["alt", "a@example.org", "plain version", ""], ["html only words"]),
+    ("no plain part anywhere: the HTML", CASES[7][1],
+     ["mix", "a@example.org", "only html text", ""], ["<div"]),
+    ("a picture ahead of the text part", BIG,
+     ["pic", "a@example.org", TXT, "[attachments not shown: image/png logo.png (15 KB)]"], [PIC64[:40]]),
+    ("nothing but a PDF attachment", CASES[9][1],
+     ["pdf", "a@example.org", "", "[attachments not shown: application/pdf invoice.pdf"], [PDF[:40]]),
+    ("forwarded message, with its own attachment", CASES[10][1],
+     ["outer", "a@example.org", "inner body text", "[attachments not shown: application/zip patch.zip"], []),
+    ("a folded encoded word", CASES[3][1], ["张工您好", "x@y.z", "body", ""], ["=?"]),
+    ("no Subject header", CASES[20][1], ["", "x@y.z", "body", ""], []),
+    ("a header block and nothing else", CASES[17][1], ["only", "x", "", ""], []),
+    ("no headers at all: the whole message is the body", b"\r\nbody only\r\n", ["", "", "body only", ""], []),
+    ("a 10000-byte Subject is cut to its field", CASES[22][1], ["s" * 240, "a@example.org", "body", ""], []),
+    ("NUL and control bytes in the body are dropped", CASES[14][1],
+     ["nul", "a@example.org", "beforeafterb", ""], ["\x00"]),
+    ("a binary message: the fields are still clean UTF-8", bytes(range(256)) * 20,
+     [], ["\x00"]),
+]
+for name, msg, wants, bans in FIELD_CASES:
+    f = one_fields(msg)
+    miss = [w for w, x in zip(wants, f) if w.encode() not in x]
+    found = [b for b, x in zip(bans, f) if b.encode() in x]
+    check("A: fields: " + name, not miss and not found and fields_broken(f) is None,
+          "missing=%r found=%r fields=%r" % (miss, found, [x[:80] for x in f]))
+
+# the body loses the blank lines it starts with: what remains is the text and
+# nothing else (bytes from before the move must not show up after its end)
+lead = one_fields(b"Content-Type: text/plain\r\n\n\r\n\n\r\n\r\nx\r\n")
+check("A: fields: blank lines at the start of the body are dropped, nothing stale is left after its end",
+      lead == [b"", b"", b"x", b""], lead)
+
+
+def plain_mail(body, subject):
+    return ((TOP + "Subject: " + subject + "\r\n"
+             'Content-Type: text/plain; charset="utf-8"\r\n\r\n').encode()
+            + (body.encode() if isinstance(body, str) else body))
+
+
+EW = "=?UTF-8?B?" + b64("很长的主题").decode() + "?="
+long_cjk = one_fields(plain_mail("这是正文的中文内容，请审阅。" * 3000, EW))
+check("A: fields: 126000 bytes of Chinese → about 860 characters, the budget kept",
+      long_cjk[0] == "很长的主题".encode() and 800 <= len(long_cjk[2].decode()) <= 875
+      and fields_broken(long_cjk) is None,
+      [len(long_cjk[2].decode())] + [x[:30] for x in long_cjk])
+long_ascii = one_fields(plain_mail("word " * 8000, "long"))
+n = len(long_ascii[2])
+check("A: fields: 40000 bytes of English → about 3090 bytes, the budget kept",
+      2950 <= n <= 3150 and fields_broken(long_ascii) is None, n)
+esc = one_fields(plain_mail('a"\n' * 5000, "esc"))
+check("A: fields: quote- and line-break-heavy text counts its JSON escapes",
+      fields_broken(esc) is None and 1500 < len(esc[2]) < n, len(esc[2]))
+many_f = one_fields(many)
+check("A: fields: a full attachment line and the body still fit the budget",
+      fields_broken(many_f) is None and b"+4995 more" in many_f[3]
+      and len(many_f[2]) < len(long_ascii[2]), [len(x) for x in many_f])
+# what costs the server far more than prose: digits and the separators
+# between them (about a token each), and long runs mixing letters and digits
+# (URLs, order numbers), are charged for it, so a bill of numbers or a page
+# of links is not cut by the server
+NUMBERS = "13800138000 6222021234567890123 2026-12-10 12:34:56 88.88% "
+numbers = one_fields(plain_mail(NUMBERS * 300, "digits"))
+check("A: fields: digits and what separates them count as whole tokens: a bill of numbers keeps to the budget",
+      fields_broken(numbers) is None and 700 <= len(numbers[2]) <= 1100, len(numbers[2]))
+BILL = "交易日期 2026-12-01 12:34:56 卡号 6222021234567890123 金额 88.88% 13800138000\n"
+bill = one_fields(plain_mail(BILL * 300, "bill"))
+check("A: fields: a bill in Chinese with dates, times and card numbers keeps to the budget",
+      fields_broken(bill) is None and 780 <= len(bill[2].decode()) <= 1000, len(bill[2].decode()))
+LINK = "https://click.example-track.net/t/u?a=1&b=2 "
+links = one_fields(plain_mail(LINK * 150, "links"))
+check("A: fields: a long link counts for the many tokens it costs the server, and no more",
+      fields_broken(links) is None and 1600 <= len(links[2]) <= 1800, len(links[2]))
+KEYRUN = "a1B2c3D4e5F6g7H8i9J0 "
+keyrun = one_fields(plain_mail(KEYRUN * 300, "key"))
+check("A: fields: a run of letters and digits that is no link counts a token a character",
+      fields_broken(keyrun) is None and 780 <= len(keyrun[2]) <= 950, len(keyrun[2]))
+short_id = one_fields(plain_mail(("ref ABCDEF-xy " * 400), "short"))
+check("A: fields: short pieces without digits still count as plain text (a token per four bytes)",
+      fields_broken(short_id) is None and 2950 <= len(short_id[2]) <= 3150, len(short_id[2]))
+
 # ---------- B. any input ----------
 NAMES = [b"Subject: plain value", b"From: x@y.z", b"Received: from somewhere",
          b"Subject: =?utf-8?B?" + b64("测试") + b"?=", b"Subject: =?x?Z?abc?=",
@@ -462,6 +647,7 @@ for batch in range(BATCHES):
         rng = random.Random(1000 * batch + j)
         msgs.append(mutate(rng, rng.choice(POOL)) if j % 2 else rand_mail(rng))
     r, outs = extract(msgs, cap)
+    rf, fouts = fields(msgs)
     why = []
     if r is None:
         why.append("harness timed out")
@@ -475,16 +661,31 @@ for batch in range(BATCHES):
             if b:
                 why.append(b)
                 break
+    if rf is None:
+        why.append("fields harness timed out")
+    else:
+        if rf.returncode != 0 or rf.stderr:
+            why.append("fields: exit %d, stderr %r" % (rf.returncode, rf.stderr[-200:]))
+        if len(fouts) != len(msgs):
+            why.append("fields: %d of %d results" % (len(fouts), len(msgs)))
+        for f in fouts:
+            b = fields_broken(f)
+            if b:
+                why.append("fields: " + b)
+                break
     if why:                                   # pin the message down, keep it
         for k, m in enumerate(msgs):
             r1, o1 = extract([m], cap)
-            if r1 is None or r1.returncode != 0 or r1.stderr or (o1 and broken(cap, o1[0])):
+            rf1, f1 = fields([m])
+            if (r1 is None or r1.returncode != 0 or r1.stderr or (o1 and broken(cap, o1[0]))
+                    or rf1 is None or rf1.returncode != 0 or rf1.stderr
+                    or (f1 and fields_broken(f1[0]))):
                 with open(os.path.join(W, "FAIL-b%d-m%d.eml" % (batch, k)), "wb") as f:
                     f.write(m)
                 why.append("message %d saved as FAIL-b%d-m%d.eml" % (k, batch, k))
                 break
-    check("B: batch %02d: 20 random + 20 damaged mails, cap %d" % (batch, cap), not why,
-          "; ".join(why))
+    check("B: batch %02d: 20 random + 20 damaged mails, cap %d, as text and as fields" % (batch, cap),
+          not why, "; ".join(why))
 
 if not failed:
     shutil.rmtree(W)

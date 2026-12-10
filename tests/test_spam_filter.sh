@@ -6,6 +6,12 @@
 # Cases J-O check what lands in the mail text the API receives: encoded
 # words and bodies decoded, markup stripped, attachments left out
 # (src/spamtext.c); the mock audits its input via -want / -notwant.
+# Cases P-AD run the same routing and fail-open rules over the
+# Jev-compatible protocol (spam_api_protocol=jev): the structured state and
+# the two questions as written, the decision from the two answers, 503 and
+# 529 retried, 401/422 and unusable answers failing open, a long body cut to
+# what the state has room for. Cases AE-AH set the filter level
+# (spam_filter_level): the score from which a mail is filed as junk.
 #
 # check() convention: check <name> <actual> <expected> <detail>
 # Every case measures its own delivery delta against a per-case baseline.
@@ -19,7 +25,9 @@ W=/tmp/cmail-spam
 CMAILD_BIN=${CMAILD_BIN:-$HOME/cmail/cmaild}
 MAINPID=$(systemctl --user show cmail -p MainPID --value)
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
-. "$(dirname "$0")/spam_mock80.sh"    # port-80 mock for case I
+# resolved here: the work dir below is cd'ed into before the mock is built
+TESTS_DIR=$(cd "$(dirname "$0")" && pwd)
+. "$TESTS_DIR/spam_mock80.sh"       # port-80 mock for case I
 
 passed=0; failed=0
 check()    { if [ "$2" = "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
@@ -60,7 +68,7 @@ cfg.update({'smtp_port':0,'pop3_port':0,'imap_port':0,
             'spam_api_key':'testkey123','spam_api_model':'mock-model',
             'spam_api_timeout':5,'verbose':0})
 json.dump(cfg, open('config.json','w'))"
-(cd "$HOME/cmail/tests" && go build -o /tmp/spam_mock spam_mock_api.go) || exit 1
+(cd "$TESTS_DIR" && go build -o /tmp/spam_mock spam_mock_api.go) || exit 1
 mock80_build || exit 1
 ~/cmail/cmailctl -c config.json adduser alice alicepw1 >/dev/null
 nohup "$CMAILD_BIN" -c config.json > d.log 2>&1 < /dev/null &
@@ -442,9 +450,331 @@ check "O: attachment-only mail → INBOX" "$N" "1" "inbox delta=$N"
 check "O: headers and the attachment's name, no attachment bytes" "$(text_ok)" "1" "$(last_content)"
 stop_mock
 
+# ---- P-AD: the Jev-compatible protocol (spam_api_protocol=jev). The same
+#      routing and fail-open rules over POST /v1/systemone, where the mail
+#      goes as a structured state and the task as typed questions.
+#      The mock's report on such a request, audited against the whole
+#      request body: "state bytes=N model=M questions=a,b want=.. banned=.."
+#      (-wantfile takes the expected JSON a line a line: it has commas) ----
+# restart_jev <python dict of config overrides> <daemon log>
+restart_jev() {
+python3 -c "
+import json
+cfg = json.load(open('config.json'))
+cfg.update($1)
+json.dump(cfg, open('config.json','w'))"
+kill "$(cat daemon.pid)" 2>/dev/null || true
+wait_1465_free || { echo "port 1465 never freed"; exit 1; }
+nohup "$CMAILD_BIN" -c config.json > "$2" 2>&1 < /dev/null &
+echo $! > daemon.pid
+for _ in 1 2 3 4 5 6 7 8 9 10; do ss -tln | grep -q ':1465 ' && break; sleep 0.3; done
+ss -tln | grep -q ':1465 ' || { echo "daemon never listening"; exit 1; }
+}
+last_state()  { grep -a '^state ' mock.log | tail -1; }
+state_ok()    { last_state | grep -cE 'want=OK banned=OK$'; }
+state_bytes() { last_state | sed -E 's/.*bytes=([0-9]+).*/\1/'; }
+
+python3 - "$DOM" <<'PYJ'
+import base64, sys
+CRLF = "\r\n"
+dom = sys.argv[1]
+to = "To: alice@" + dom + CRLF
+b64 = lambda s: base64.b64encode(s.encode()).decode()
+def put(name, data):
+    open("mails/" + name, "wb").write(data.encode() if isinstance(data, str) else data)
+
+put("P.eml", "From: outsider@example.org" + CRLF + to + "Subject: case P" + CRLF + CRLF + "body" + CRLF)
+# long bodies: 42000 characters of Chinese, 40000 bytes of English. The
+# base64 goes in lines of 76: smtp.c drops a DATA line longer than 64 KiB
+zh = base64.b64encode(("这是正文的中文内容，请审阅。" * 3000).encode()).decode()
+put("T1.eml", "From: outsider@example.org" + CRLF + to + "Subject: =?UTF-8?B?" + b64("很长的一封正常邮件") + "?=" + CRLF +
+    'Content-Type: text/plain; charset="utf-8"' + CRLF + "Content-Transfer-Encoding: base64" + CRLF + CRLF +
+    CRLF.join(zh[i:i + 76] for i in range(0, len(zh), 76)) + CRLF)
+put("T2.eml", "From: outsider@example.org" + CRLF + to + "Subject: long english mail" + CRLF + CRLF +
+    "word " * 8000 + CRLF)
+PYJ
+# the request as cmail must send it for mails/P.eml: the state, then the
+# prompt (the two questions, verbatim), then the model
+cat > jev.q <<'Q'
+"state":{"subject":"case P","from":"outsider@example.org","body":"body"}
+"is_spam":{"type":"noul","instructions":"Is this email unsolicited spam or bulk marketing?"}
+"kind":{"type":"choice","instructions":"What kind of email is `body`?","criteria":{"conversation":"people writing to each other","own_notice":"an automated notice about the recipient's own account, order, bill or booking","promotion":"an advertisement or newsletter","fraud":"a scam or phishing"}}
+"model":"mock-jev"
+Q
+
+restart_jev "{'spam_filter':1,'spam_api_timeout':5,'spam_api_protocol':'jev',
+              'spam_api_url':'http://127.0.0.1:18081/v1/systemone',
+              'spam_api_model':'mock-jev','spam_api_key':'testkey123'}" d7.log
+
+# ---- P: spam (P(spam) 0.97, no own-account notice) → Junk ----
+start_mock spam -key testkey123 -wantfile jev.q -notwant '"messages"'
+P_JUNK_BEFORE=$(junk_count)
+send_raw mails/P.eml
+sleep 0.5
+N=$(( $(junk_count) - P_JUNK_BEFORE ))
+check "P: Jev spam answer → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+check "P: bearer key accepted; state, both questions and model as written" \
+      "$(state_ok)" "1" "$(last_state)"
+check "P: the request went to /v1/systemone" "$(grep -ac 'POST /v1/systemone' mock.log)" "1"
+F=$(ls -t "$JUNKDIR" | head -1)
+check "P: X-Spam-Flag YES and X-Spam-Score 0.97" \
+      "$(grep -ac -e 'X-Spam-Flag: YES' -e 'X-Spam-Score: 0.97' "$JUNKDIR/$F")" "2"
+stop_mock
+
+# ---- Q: the recipient's own bill: the spam question says 1.00, the kind
+#      question says own notice 0.97 → clean → INBOX ----
+Q_IN_BEFORE=$(inbox_count)
+start_mock own
+send_mail Q
+sleep 0.5
+N=$(( $(inbox_count) - Q_IN_BEFORE ))
+check "Q: own-account notice is not spam, however bulk it looks → INBOX" "$N" "1" "inbox delta=$N"
+check "Q: its score is the smaller of the two answers" "$(grep -ac 'API decision 0 (score 0.03)' d7.log)" "1"
+stop_mock
+
+# ---- R: between the two thresholds → junk → Junk mailbox, flag NO ----
+start_mock junk
+R_JUNK_BEFORE=$(junk_count)
+send_mail R
+sleep 0.5
+N=$(( $(junk_count) - R_JUNK_BEFORE ))
+check "R: 0.80 is junk → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+F=$(ls -t "$JUNKDIR" | head -1)
+check "R: X-Spam-Flag NO and X-Spam-Score 0.80" \
+      "$(grep -ac -e 'X-Spam-Flag: NO' -e 'X-Spam-Score: 0.80' "$JUNKDIR/$F")" "2"
+stop_mock
+
+# ---- S: the fields are what the OpenAI path's text is: decoded, markup
+#      stripped, attachments named ----
+cat > jev.s1 <<'Q'
+"subject":"cmail测试"
+"from":"李四 <lisi@example.cn>"
+"body":"张工您好，请查收附件。\n\n此致"
+Q
+start_mock clean -wantfile jev.s1 -notwant "=?gb2312?B?,Content-Transfer-Encoding"
+send_raw mails/J.eml
+sleep 0.5
+check "S1: gb2312 encoded words and base64 body arrive decoded, each in its field" \
+      "$(state_ok)" "1" "$(last_state)"
+stop_mock
+cat > jev.s2 <<'Q'
+"subject":"恭喜您中奖"
+"body":"尊敬的用户& 您已中奖，点击这里领取
+Q
+start_mock clean -wantfile jev.s2 -notwant "<div,alert(1),&nbsp;"
+send_raw mails/L.eml
+sleep 0.5
+check "S2: an HTML-only mail arrives as its visible text" "$(state_ok)" "1" "$(last_state)"
+stop_mock
+cat > jev.s3 <<'Q'
+"subject":"case O invoice"
+"body":"","attachments":"[attachments not shown: application/pdf invoice.pdf
+Q
+start_mock clean -wantfile jev.s3 -notwant "$(cat mails/O.ban)"
+send_raw mails/O.eml
+sleep 0.5
+check "S3: attachment-only mail: empty body, the attachment named" "$(state_ok)" "1" "$(last_state)"
+stop_mock
+
+# ---- T: a long body is cut to the tokens the state has room for ----
+start_mock clean
+send_raw mails/T1.eml
+sleep 0.5
+B=$(state_bytes)
+check "T1: 42000 characters of Chinese → a state of 2500-2800 bytes" \
+      "$( [ "$B" -ge 2500 ] && [ "$B" -le 2800 ] && echo 1 )" "1" "state bytes=$B"
+send_raw mails/T2.eml
+sleep 0.5
+B=$(state_bytes)
+check "T2: 40000 bytes of English → a state of 3000-3250 bytes" \
+      "$( [ "$B" -ge 3000 ] && [ "$B" -le 3250 ] && echo 1 )" "1" "state bytes=$B"
+stop_mock
+
+# ---- U: refused as busy twice (laya: more than 16 requests at once), then
+#      answered → retried → still classified ----
+start_mock spam -busy 2
+U_JUNK_BEFORE=$(junk_count)
+send_mail U
+sleep 0.5
+N=$(( $(junk_count) - U_JUNK_BEFORE ))
+check "U: HTTP 503 twice, then the answer → retried → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+check "U: both retries are logged" \
+      "$(grep -ac -e 'API busy (HTTP 503), retry 1 of 3 in 1.0s' -e 'API busy (HTTP 503), retry 2 of 3 in 1.0s' d7.log)" "2" \
+      "$(grep -a 'API busy' d7.log | tail -2 | tr '\n' ';')"
+check "U: three requests reached the API: two refused, the third answered" \
+      "$(grep -ac 'POST /v1/systemone' mock.log)" "3" "$(grep -ac 'POST /v1/systemone' mock.log)"
+stop_mock
+
+# ---- V: busy for good → the retries run out inside the timeout → fail open ----
+V_IN_BEFORE=$(inbox_count)
+start_mock spam -busy 99
+T0=$(date +%s%N)
+send_mail V
+T1=$(date +%s%N)
+sleep 0.5
+N=$(( $(inbox_count) - V_IN_BEFORE ))
+check "V: busy for good → INBOX (fail open)" "$N" "1" "inbox delta=$N"
+check "V: the status and the server's reason are logged" \
+      "$(grep -ac 'API answered HTTP 503, failing open (mock refuses: Service Unavailable)' d7.log)" "1" \
+      "$(grep -a 'HTTP 503' d7.log | tail -1)"
+check_le "V: it gave up inside the 5s timeout" "$(( (T1 - T0) / 1000000000 ))" "5"
+check "V: four requests in all (the first and three retries), then it gave up" \
+      "$(grep -ac 'POST /v1/systemone' mock.log)" "4"
+stop_mock
+
+# ---- W: wrong key → 401 → fail open, the reason logged ----
+W_IN_BEFORE=$(inbox_count)
+start_mock spam -key otherkey
+send_mail W
+sleep 0.5
+N=$(( $(inbox_count) - W_IN_BEFORE ))
+check "W: HTTP 401 → INBOX (fail open)" "$N" "1" "inbox delta=$N"
+check "W: logged with the server's reason" \
+      "$(grep -ac 'API answered HTTP 401, failing open (invalid or missing bearer token)' d7.log)" "1" \
+      "$(grep -a 'HTTP 401' d7.log | tail -1)"
+stop_mock
+
+# ---- X: 422 (FastAPI-style detail array) → fail open ----
+X_IN_BEFORE=$(inbox_count)
+start_mock reject
+send_mail X
+sleep 0.5
+N=$(( $(inbox_count) - X_IN_BEFORE ))
+check "X: HTTP 422 → INBOX (fail open)" "$N" "1" "inbox delta=$N"
+check "X: logged with the status" "$(grep -ac 'API answered HTTP 422, failing open (body:' d7.log)" "1"
+stop_mock
+
+# ---- Y: answers that cannot be used → fail open ----
+Y_IN_BEFORE=$(inbox_count)
+start_mock garbage
+send_mail Y1
+sleep 0.4
+stop_mock
+start_mock noanswers
+send_mail Y2
+sleep 0.4
+stop_mock
+start_mock nan
+send_mail Y3
+sleep 0.5
+N=$(( $(inbox_count) - Y_IN_BEFORE ))
+check "Y: garbage, no answer, out-of-range probability → INBOX (fail open)" "$N" "3" "inbox delta=$N"
+check "Y: each is logged as unusable" \
+      "$(grep -ac -e 'API response unparseable' -e 'API decision unparseable' d7.log)" "3" \
+      "$(grep -a -e 'unparseable' d7.log | tail -3 | tr '\n' ';')"
+stop_mock
+
+# ---- Z: only the spam question answered → that one decides. The count is
+#      taken before and after: P and U logged the same decision line ----
+Z_JUNK_BEFORE=$(junk_count)
+Z_LINES=$(grep -ac 'API decision 2 (score 0.97)' d7.log)
+start_mock partial
+send_mail Z
+sleep 0.5
+N=$(( $(junk_count) - Z_JUNK_BEFORE ))
+check "Z: a missing kind answer leaves the spam question to decide → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+check "Z: at the spam question's probability" "$(grep -ac 'API decision 2 (score 0.97)' d7.log)" "$((Z_LINES + 1))"
+stop_mock
+
+# ---- AA: 529 (Jev: overloaded), no Retry-After → the doubling pause ----
+start_mock spam -busy 1 -refuse 529
+AA_JUNK_BEFORE=$(junk_count)
+send_mail AA
+sleep 0.5
+N=$(( $(junk_count) - AA_JUNK_BEFORE ))
+check "AA: HTTP 529 once, then answered → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+check "AA: retried after the built-in first pause" "$(grep -ac 'API busy (HTTP 529), retry 1 of 3 in 0.2s' d7.log)" "1" \
+      "$(grep -a 'HTTP 529' d7.log | tail -1)"
+stop_mock
+
+# ---- AB: a hung API → timeout → fail open ----
+AB_IN_BEFORE=$(inbox_count)
+start_mock delay -delay 90s
+T0=$(date +%s%N)
+send_mail AB
+T1=$(date +%s%N)
+sleep 0.5
+N=$(( $(inbox_count) - AB_IN_BEFORE ))
+check "AB: hung API times out → INBOX (fail open)" "$N" "1" "inbox delta=$N"
+check_le "AB: at the 5s timeout, not later" "$(( (T1 - T0) / 1000000000 ))" "6"
+# the first attempt waits the whole timeout (a retry's share is rounded up,
+# not down: it used to give up a second early)
+check "AB: logged as a timeout, after the full 5s" "$(grep -ac 'API response timed out after 5\.[0-9]s (limit 5s,' d7.log)" "1" \
+      "$(grep -a 'timed out' d7.log | tail -1)"
+stop_mock
+
+# ---- AC: the built-in model default "laya" is not sent (it would pin
+#      laya's English checkpoint) ----
+restart_jev "{'spam_api_model':'laya'}" d8.log
+start_mock spam
+send_mail AC
+sleep 0.5
+check "AC: model \"laya\" is left out: the server picks its checkpoint" \
+      "$(last_state | grep -c 'model=- ')" "1" "$(last_state)"
+stop_mock
+
+# ---- AD: any other protocol name means the OpenAI-compatible one ----
+restart_jev "{'spam_api_protocol':'nonsense',
+              'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions'}" d9.log
+start_mock spam
+send_mail AD
+sleep 0.5
+check "AD: an unknown protocol name → the OpenAI-compatible request" \
+      "$(grep -ac -e 'POST /v1/chat/completions' -e '^content bytes=' mock.log)" "2" "$(cat mock.log | tail -2 | tr '\n' ';')"
+stop_mock
+
+# ---- AE-AH: the filter level (spam_filter_level) is the score from which
+#      a mail is filed as junk. The mock's -score answers that probability
+#      for the spam question and 0 for "own notice", so the mail's score is
+#      exactly what was asked for ----
+L_JUNK_BEFORE=$(junk_count); L_IN_BEFORE=$(inbox_count)
+restart_jev "{'spam_filter_level':'strict','spam_api_protocol':'jev',
+              'spam_api_url':'http://127.0.0.1:18081/v1/systemone'}" d10.log
+start_mock clean -score 0.40
+send_mail AE
+sleep 0.4
+check "AE: strict (0.3): a score of 0.40 → 垃圾邮件 folder" "$(junk_count)" "$((L_JUNK_BEFORE + 1))" "junk=$(junk_count)"
+F=$(ls -t "$JUNKDIR" | head -1)
+check "AE: as junk, not spam (X-Spam-Flag NO)" "$(grep -ac 'X-Spam-Flag: NO' "$JUNKDIR/$F")" "1"
+stop_mock
+restart_jev "{'spam_filter_level':'balanced'}" d11.log
+start_mock clean -score 0.40
+send_mail AF1
+sleep 0.4
+check "AF: balanced (0.5): a score of 0.40 stays in the INBOX" "$(inbox_count)" "$((L_IN_BEFORE + 1))" "inbox=$(inbox_count)"
+stop_mock
+start_mock clean -score 0.60
+send_mail AF2
+sleep 0.4
+check "AF: balanced (0.5): a score of 0.60 → 垃圾邮件 folder" "$(junk_count)" "$((L_JUNK_BEFORE + 2))" "junk=$(junk_count)"
+stop_mock
+restart_jev "{'spam_filter_level':'lenient'}" d12.log
+start_mock clean -score 0.60
+send_mail AG1
+sleep 0.4
+check "AG: lenient (0.7): a score of 0.60 stays in the INBOX" "$(inbox_count)" "$((L_IN_BEFORE + 2))" "inbox=$(inbox_count)"
+stop_mock
+start_mock clean -score 0.80
+send_mail AG2
+sleep 0.4
+check "AG: lenient (0.7): a score of 0.80 is junk at every level → 垃圾邮件 folder" \
+      "$(junk_count)" "$((L_JUNK_BEFORE + 3))" "junk=$(junk_count)"
+stop_mock
+restart_jev "{'spam_filter_level':'nonsense'}" d13.log
+start_mock clean -score 0.40
+send_mail AH1
+sleep 0.4
+stop_mock
+start_mock clean -score 0.60
+send_mail AH2
+sleep 0.5
+check "AH: an unknown level means balanced (0.40 in the INBOX, 0.60 out)" \
+      "$(inbox_count) $(junk_count)" "$((L_IN_BEFORE + 3)) $((L_JUNK_BEFORE + 4))" "inbox=$(inbox_count) junk=$(junk_count)"
+stop_mock
+
 # ---- log evidence ----
 echo "---- daemon log (spam decisions, timeouts):"
-grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log 2>/dev/null | tail -8
+grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log d7.log d8.log d9.log d10.log d11.log d12.log d13.log 2>/dev/null | tail -8
 
 kill "$(cat daemon.pid)" 2>/dev/null || true
 cd / || exit 0

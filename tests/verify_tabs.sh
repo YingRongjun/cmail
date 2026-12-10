@@ -36,7 +36,7 @@ nohup "$HOME/cmail/cmailweb" -root "$W" -addr 127.0.0.1:18090 > w.log 2>&1 < /de
 sleep 1.5
 tail -1 w.log
 
-python3 - <<'PYINNER'
+python3 - <<'PYINNER' || exit 1
 import os, http.client, re, urllib.parse, json
 WU = os.environ["WU"]; WP = os.environ["WP"]
 jar = {}
@@ -80,19 +80,27 @@ FIELDS = ["hostname", "domain", "listen_addr", "data_dir", "users_file",
           "max_mail_size", "tls_cert", "tls_key", "greylist",
           "auth_fail_max", "auth_fail_window", "max_conn_per_ip",
           "max_conns_total", "web_session_ttl", "spam_filter",
-          "spam_api_url", "spam_api_key", "spam_api_model",
-          "spam_api_timeout"]
+          "spam_api_protocol", "spam_filter_level", "spam_api_url", "spam_api_key",
+          "spam_api_model", "spam_api_timeout"]
 form = {"_csrf": tok, "tab": "model"}
-missing = []
-for f in FIELDS:
-    sel = re.search(r'<select name="%s">(.*?)</select>' % f, b, re.S)
+
+def field_value(name):
+    """what the form would post for this field: the selected option of its
+    select, else the value of its input. The switches post through a hidden
+    input (the checkbox beside it has a name of its own, a decoy)"""
+    sel = re.search(r'<select\s[^>]*\bname="%s"[^>]*>(.*?)</select>' % name, b, re.S)
     if sel:
         opt = re.search(r'value="([^"]+)" selected', sel.group(1))
-        if opt:
-            form[f] = opt.group(1)
-        continue
-    m = re.search(r'name="%s" value="([^"]*)"' % f, b)
-    v = m.group(1) if m else None
+        return opt.group(1) if opt else None
+    m = re.search(r'<input\s[^>]*\bname="%s"[^>]*>' % name, b)
+    if not m:
+        return None
+    v = re.search(r'\bvalue="([^"]*)"', m.group(0))
+    return v.group(1) if v else ""
+
+missing = []
+for f in FIELDS:
+    v = field_value(f)
     if v is None:
         missing.append(f)
     else:
@@ -109,11 +117,64 @@ after = json.load(open(os.path.join(os.environ.get("W", "/tmp/cmail-web"),
                                     "config.json")))
 bad = []
 for k, want in [("greylist", 1), ("spam_filter", 1),
+                ("spam_api_protocol", "openai"),
+                ("spam_filter_level", "balanced"),
                 ("spam_api_key", "testkey"), ("spam_api_timeout", 5)]:
     if after.get(k) != want:
         bad.append("%s=%r want %r" % (k, after.get(k), want))
 print("round-trip:", "PASS" if not bad else "FAIL " + "; ".join(bad))
 assert not bad
+
+# the protocol select the other way round, then a forged value: refused, and
+# the stored value left as it was
+WDIR = os.environ.get("W", "/tmp/cmail-web")
+form["spam_api_protocol"] = "jev"
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+print("jev saved:", "PASS" if after.get("spam_api_protocol") == "jev"
+      else "FAIL " + repr(after.get("spam_api_protocol")))
+assert after.get("spam_api_protocol") == "jev", after.get("spam_api_protocol")
+st, b, l = req("GET", "/config")
+sel = re.search(r'<select name="spam_api_protocol"[^>]*>(.*?)</select>', b, re.S)
+shown = bool(sel) and 'value="jev" selected' in sel.group(1)
+helpok = "systemone" in b and "0.90" in b and "未经请求的垃圾邮件" in b
+print("jev shown as selected:", "PASS" if shown else "FAIL", " help text:", "PASS" if helpok else "FAIL")
+assert shown and helpok, (sel.group(1) if sel else None)
+form["spam_api_protocol"] = "nonsense"
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+forged = "err=" in (loc or "") and after.get("spam_api_protocol") == "jev"
+print("forged protocol value refused:", "PASS" if forged else "FAIL " + repr(loc))
+assert forged, loc
+
+# the filter level: three options, the stored one selected, each of the
+# others saved when picked, and a forged name refused
+def level_selected(page):
+    sel = re.search(r'<select\s[^>]*\bname="spam_filter_level"[^>]*>(.*?)</select>', page, re.S)
+    if not sel:
+        return None, 0
+    opt = re.search(r'value="([^"]+)" selected', sel.group(1))
+    return (opt.group(1) if opt else None), len(re.findall(r"<option", sel.group(1)))
+form["spam_api_protocol"] = "jev"
+st, b, l = req("GET", "/config")
+shown, n = level_selected(b)
+print("filter level select: options %d, shown %r" % (n, shown))
+assert n == 3 and shown == "balanced", (n, shown)
+for name in ("strict", "lenient"):
+    form["spam_filter_level"] = name
+    st, b, loc = req("POST", "/config/save", form)
+    after = json.load(open(os.path.join(WDIR, "config.json")))
+    st, b, l = req("GET", "/config")
+    shown, n = level_selected(b)
+    ok = after.get("spam_filter_level") == name and shown == name
+    print("level %s saved and shown:" % name, "PASS" if ok else "FAIL")
+    assert ok, (after.get("spam_filter_level"), shown)
+form["spam_filter_level"] = "nonsense"
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+forged = "err=" in (loc or "") and after.get("spam_filter_level") == "lenient"
+print("forged filter level refused:", "PASS" if forged else "FAIL " + repr(loc))
+assert forged, loc
 print("TAB RESTRUCTURE VERIFIED")
 PYINNER
 echo "verification complete"

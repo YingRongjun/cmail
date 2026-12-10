@@ -143,21 +143,45 @@
         <input type="number" name="spam_api_timeout" value="{{.Cfg.SpamApiTimeout}}">
       </div>
       <div>
+        <label>spam_api_protocol — 分类 API 协议</label>
+        <select name="spam_api_protocol" id="spamApiProtocol">
+          <option value="openai" {{if ne .Cfg.SpamApiProtocol "jev"}}selected{{end}}>OpenAI 兼容(/v1/chat/completions)</option>
+          <option value="jev" {{if eq .Cfg.SpamApiProtocol "jev"}}selected{{end}}>Jev 兼容(/v1/systemone)</option>
+        </select>
+        <label>spam_filter_level — 过滤力度(仅 Jev 兼容协议:得分到阈值就进垃圾邮件文件夹)</label>
+        <select name="spam_filter_level" id="spamFilterLevel">
+          <option value="strict" {{if eq .Cfg.SpamFilterLevel "strict"}}selected{{end}}>严格过滤(0.3):拦得多,误放也多</option>
+          <option value="balanced" {{if and (ne .Cfg.SpamFilterLevel "strict") (ne .Cfg.SpamFilterLevel "lenient")}}selected{{end}}>平衡过滤(0.5):默认</option>
+          <option value="lenient" {{if eq .Cfg.SpamFilterLevel "lenient"}}selected{{end}}>宽松过滤(0.7):误放少,漏得多</option>
+        </select>
         <label>spam_api_url — 分类 API 地址(仅 MX 入站信调用,失败投收件箱)</label>
-        <input type="text" name="spam_api_url" value="{{.Cfg.SpamApiUrl}}" placeholder="http://127.0.0.1:8000/v1">
+        <input type="text" name="spam_api_url" value="{{.Cfg.SpamApiUrl}}" id="spamApiUrl" placeholder="http://127.0.0.1:8000/v1">
         <label>spam_api_key — API 密钥(可空)</label>
         <input type="password" name="spam_api_key" value="{{.Cfg.SpamApiKey}}">
-        <label>spam_api_model — 模型 id</label>
+        <label>spam_api_model — 模型 id(Jev 兼容协议下留空 = 由服务端选择)</label>
         <input type="text" name="spam_api_model" value="{{.Cfg.SpamApiModel}}">
-        <p class="muted">⚠️ 仅支持 <b>OpenAI 兼容</b>的调用接口(/v1/chat/completions 风格:POST JSON,
+        <p class="muted">⚠️ 两种协议选其一,其余设置共用。<br>
+        <b>OpenAI 兼容</b>:/v1/chat/completions 风格(POST JSON,
         响应需携带决策 JSON
         <code>{"decision": "clean"|"junk"|"spam", "score": 0.0-1.0}</code>
-        ——位于 choices[0].message.content 或响应体顶层)。其他专有接口格式不受支持。
-        任何调用失败/超时/输出不可解析一律投递收件箱(fail-open),
-        分类只会把邮件路由到垃圾邮件文件夹,永不拒收或删除。<br>
+        ——位于 choices[0].message.content 或响应体顶层)。
         发给模型的是邮件<b>解码后的文本</b>:主题与正文(base64/quoted-printable 解码并转 UTF-8,
         HTML 去标签),附件内容不发送,只在末尾列出类型和文件名,超过 16 KiB 的部分截断。
-        带推理过程的模型一次判定可能要十几秒,超时不宜设得太短。</p>
+        带推理过程的模型一次判定可能要十几秒,超时不宜设得太短。<br>
+        <b>Jev 兼容</b>:TypeSafe Jev,或 laya 的 Jev 兼容接口
+        (<code>http://127.0.0.1:8000/v1/systemone</code>,密钥填服务端设置的 API key)。
+        模型不生成文字:邮件按字段(主题、发件人、正文、附件清单)组成 state 送出,
+        提示词是 cmail 内置的两个问题:<b>①</b>“这是否未经请求的垃圾邮件或群发推广?”(是/否);
+        <b>②</b>“正文是哪一类邮件?”——人与人的往来 / 收件人自己账户、订单、账单的通知 / 广告或 newsletter / 诈骗或钓鱼。
+        判定取两个概率中较小的一个:①答“是”的概率,与②答“不是自己的通知”的概率;≥ 0.90 记为垃圾,
+        到了「过滤力度」的阈值记为可疑——严格 0.3、平衡 0.5、宽松 0.7;junk 和 spam 都进垃圾邮件文件夹,
+        阈值越低进垃圾箱的邮件越多。OpenAI 兼容协议下没有这个阈值(clean / junk / spam 由模型回答),该选项置灰。
+        整个 state 控制在约 900 token;429/503/529 会在超时时间内自动重试。
+        ⚠️ 未微调的 laya-multilingual 检查点上,74 封标注邮件实测(正常邮件被误放 / 垃圾邮件进垃圾箱,共 36 封):
+        严格 11 封 / 36 封,平衡 6 封 / 36 封,宽松 5 封 / 33 封——严格档没有多拦住垃圾,却多误放了工资条、
+        验证码这类邮件。详见 README;切换后请先看日志。<br>
+        两种协议下,任何调用失败/超时/输出不可解析一律投递收件箱(fail-open),
+        分类只会把邮件路由到垃圾邮件文件夹,永不拒收或删除。</p>
       </div>
     </div>
     <button type="submit">保存决策模型</button>
@@ -296,6 +320,24 @@
   if (sw) {
     sw.addEventListener('change', syncSwitch);
     syncSwitch();
+  }
+
+  /* ---- 决策模型协议:地址输入框的提示随协议切换;过滤力度是 Jev 兼容 ---- */
+  /* 协议得分上的阈值,其余协议下置灰                                  */
+  var spamProto = document.getElementById('spamApiProtocol');
+  var spamUrl = document.getElementById('spamApiUrl');
+  var spamLevel = document.getElementById('spamFilterLevel');
+  if (spamProto && spamUrl) {
+    var spamHint = {
+      openai: 'http://127.0.0.1:8000/v1/chat/completions',
+      jev: 'http://127.0.0.1:8000/v1/systemone'
+    };
+    function syncSpamProto() {
+      spamUrl.placeholder = spamHint[spamProto.value] || spamHint.openai;
+      if (spamLevel) spamLevel.disabled = spamProto.value !== 'jev';
+    }
+    spamProto.addEventListener('change', syncSpamProto);
+    syncSpamProto();
   }
 
   /* ---- 灰名单开关(switch) + 帮助按钮 ---- */

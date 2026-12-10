@@ -100,6 +100,10 @@ type Config struct {
 	// external spam-classification API (e.g. Laya); opt-in — empty url
 	// disables, mail is delivered to INBOX on any API failure (fail open)
 	SpamFilter      int    `json:"spam_filter"`
+	SpamApiProtocol string `json:"spam_api_protocol"`
+	// strict (0.30) / balanced (0.50) / lenient (0.70): the score from which
+	// the jev protocol files a mail as junk
+	SpamFilterLevel string `json:"spam_filter_level"`
 	SpamApiUrl      string `json:"spam_api_url"`
 	SpamApiKey      string `json:"spam_api_key"`
 	SpamApiModel    string `json:"spam_api_model"`
@@ -114,33 +118,35 @@ func defaultConfig() Config {
 		host = "cmail"
 	}
 	return Config{
-		Hostname:       host,
-		Domain:         "cmail.local",
-		DataDir:        "./data",
-		UsersFile:      "./data/users.txt",
-		ListenAddr:     "0.0.0.0",
-		SMTPPort:       0, // plaintext ports are forbidden
-		POP3Port:       0,
-		IMAPPort:       0,
-		MaxMailSize:    "10485760",
-		Verbose:        1,
-		TLSCert:        "./certs/server.crt",
-		TLSKey:         "./certs/server.key",
-		SMTPSPort:      465,
-		POP3SPort:      995,
-		IMAPSPort:      993,
-		AuthFailMax:    10,
-		AuthFailWindow: 600,
-		WebSessionTTL:  8 * 3600,
-		MaxConnPerIP:   8,
-		MaxConnsTotal:  256,
-		DkimSelector:   "mail",
-		DkimKey:        "./certs/dkim.key",
-		Greylist:       0, // opt-in (G-4)
-		SpamFilter:     0, // opt-in (G-4)
-		SpamApiModel:   "laya",
-		SpamApiTimeout: 20,
-		ServerIp:       "",
+		Hostname:        host,
+		Domain:          "cmail.local",
+		DataDir:         "./data",
+		UsersFile:       "./data/users.txt",
+		ListenAddr:      "0.0.0.0",
+		SMTPPort:        0, // plaintext ports are forbidden
+		POP3Port:        0,
+		IMAPPort:        0,
+		MaxMailSize:     "10485760",
+		Verbose:         1,
+		TLSCert:         "./certs/server.crt",
+		TLSKey:          "./certs/server.key",
+		SMTPSPort:       465,
+		POP3SPort:       995,
+		IMAPSPort:       993,
+		AuthFailMax:     10,
+		AuthFailWindow:  600,
+		WebSessionTTL:   8 * 3600,
+		MaxConnPerIP:    8,
+		MaxConnsTotal:   256,
+		DkimSelector:    "mail",
+		DkimKey:         "./certs/dkim.key",
+		Greylist:        0, // opt-in (G-4)
+		SpamFilter:      0, // opt-in (G-4)
+		SpamApiProtocol: "openai",
+		SpamFilterLevel: "balanced",
+		SpamApiModel:    "laya",
+		SpamApiTimeout:  20,
+		ServerIp:        "",
 	}
 }
 
@@ -336,6 +342,13 @@ func validateConfig(cfg Config) []string {
 	}
 	if cfg.SpamFilter != 0 && cfg.SpamFilter != 1 {
 		probs = append(probs, "spam_filter 只能是 0 或 1")
+	}
+	if cfg.SpamApiProtocol != "" && cfg.SpamApiProtocol != "openai" && cfg.SpamApiProtocol != "jev" {
+		probs = append(probs, "spam_api_protocol 只能是 openai 或 jev")
+	}
+	if cfg.SpamFilterLevel != "" && cfg.SpamFilterLevel != "strict" &&
+	   cfg.SpamFilterLevel != "balanced" && cfg.SpamFilterLevel != "lenient" {
+		probs = append(probs, "spam_filter_level 只能是 strict、balanced 或 lenient")
 	}
 	if cfg.SpamFilter == 1 && cfg.SpamApiUrl != "" &&
 	   !strings.HasPrefix(cfg.SpamApiUrl, "http://") &&
@@ -1031,6 +1044,13 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setIntChecked("greylist", &cfg.Greylist)
 	setIntChecked("spam_filter", &cfg.SpamFilter)
 	setIntChecked("spam_api_timeout", &cfg.SpamApiTimeout)
+	setStr("spam_api_protocol", &cfg.SpamApiProtocol)
+	// only sent with the Jev protocol selected (the select is disabled
+	// otherwise); sent empty, it is the default
+	setStr("spam_filter_level", &cfg.SpamFilterLevel)
+	if cfg.SpamFilterLevel == "" {
+		cfg.SpamFilterLevel = "balanced"
+	}
 	setStr("spam_api_url", &cfg.SpamApiUrl)
 	setStr("spam_api_key", &cfg.SpamApiKey)
 	setStr("spam_api_model", &cfg.SpamApiModel)

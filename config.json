@@ -27,6 +27,8 @@
     "dkim_key":      "./certs/dkim.key",
     "greylist":      0,
     "spam_filter":   0,
+    "spam_api_protocol": "openai",
+    "spam_filter_level": "balanced",
     "spam_api_url":  "",
     "spam_api_key":  "",
     "spam_api_model": "",

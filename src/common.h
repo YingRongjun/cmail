@@ -86,10 +86,16 @@ typedef struct {
     char dkim_key[512];
     /* greylisting for inbound MX traffic (strict tuple mode); 0 disables */
     int  greylist;
-    /* external spam-classification API (OpenAI-compatible endpoint; an
-     * empty url disables the filter — mail is always delivered, the API
-     * can only route it to the Junk mailbox, never reject it) */
+    /* external spam-classification API (decision model); an empty url
+     * disables the filter — mail is always delivered, the API can only
+     * route it to the Junk mailbox, never reject it */
     int  spam_filter;
+    /* wire protocol of that API: SPAM_PROTO_OPENAI or SPAM_PROTO_JEV */
+    char spam_api_protocol[16];
+    /* how readily the Jev-compatible protocol files a mail as junk (the
+     * OpenAI-compatible one is told by the model): SPAM_LEVEL_STRICT,
+     * SPAM_LEVEL_BALANCED or SPAM_LEVEL_LENIENT */
+    char spam_filter_level[16];
     char spam_api_url[512];
     char spam_api_key[256];
     char spam_api_model[128];
@@ -366,6 +372,14 @@ void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 /* ------------------------------------------------------------------ */
 /* external spam-classification API (decision model, e.g. Laya)        */
 /* ------------------------------------------------------------------ */
+/* the two wire protocols spam_api_protocol selects between */
+#define SPAM_PROTO_OPENAI "openai"   /* /v1/chat/completions style       */
+#define SPAM_PROTO_JEV    "jev"      /* /v1/systemone (Jev-compatible)   */
+/* the three strengths spam_filter_level names; the score each of them
+ * files a mail from is in spam.c */
+#define SPAM_LEVEL_STRICT   "strict"    /* 0.30: more caught, more misfiled */
+#define SPAM_LEVEL_BALANCED "balanced"  /* 0.50                             */
+#define SPAM_LEVEL_LENIENT  "lenient"   /* 0.70: less misfiled, more missed */
 /* built-in spam_api_timeout in seconds — also what a zero or negative
  * setting is raised to: without a timeout a hung API would wedge the
  * connection child forever */
@@ -376,6 +390,17 @@ void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
  * Returns a malloc'd NUL-terminated string of at most `cap` bytes (NULL
  * when out of memory). */
 char *spam_text_extract(const char *msg, size_t len, size_t cap);
+/* the same message as separate fields, for the Jev-compatible protocol,
+ * whose servers read a structured state ({subject, from, body, attachments})
+ * and tokenize it to a fixed context: subject and from as single decoded
+ * lines, the decoded body (the same text spam_text_extract() builds, with
+ * the HTML used when there is no plain part), and the line naming the
+ * attachments, or "" when there are none. The fields together are kept to
+ * about 900 tokens (estimated in spamtext.c). Sets the four malloc'd
+ * NUL-terminated UTF-8 strings, returns 0; returns -1 with nothing to free
+ * when out of memory. */
+int spam_fields_extract(const char *msg, size_t len,
+                        char **subject, char **from, char **body, char **atts);
 /* classify one received message via the configured API.
  * returns 0 with *decision set: 0 clean, 1 junk, 2 spam;
  * returns -1 when disabled/failed (caller delivers to INBOX — fail open) */

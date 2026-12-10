@@ -18,6 +18,12 @@
  * travels inside a JSON string. (From a cap of 64 bytes up; a smaller one,
  * or a message that cannot be parsed, gets its raw prefix, the way every
  * message used to.)
+ *
+ * spam_fields_extract() hands the same message over as separate fields —
+ * subject, from, body, the line naming the attachments — for a server
+ * that reads a structured state and tokenizes it to a fixed context: the
+ * Jev-compatible protocol. The fields together are kept to an estimated
+ * ST_STATE_TOKENS tokens, so that the server need not cut the state.
  */
 #include "common.h"
 #include <iconv.h>
@@ -32,6 +38,21 @@
 #define ST_WORD_MAX      600   /* text of one RFC 2047 encoded word            */
 #define ST_TAG_SCAN     2048   /* longest markup tag still taken as a tag      */
 #define ST_RAW_MIN        64   /* below this cap the raw prefix is returned    */
+
+/* the structured state of the Jev-compatible protocol (spam_fields_extract)
+ * and what it may cost the server in tokens. laya-multilingual reads 1024
+ * tokens and its longest question here takes 58 of them; the rest is
+ * estimated below, because the server cuts what does not fit — silently,
+ * as far as this side can tell */
+#define ST_STATE_TOKENS   900   /* the whole state, in estimated tokens      */
+#define ST_STATE_FIXED     25   /* of which: the JSON keys and punctuation   */
+#define ST_JEV_FIELD_MAX   240   /* the subject and the from field (bytes)    */
+#define ST_JEV_ATT_MAX     300   /* the attachment line (bytes)               */
+#define ST_RUN_MIN          12   /* from this length on, an ASCII run without  */
+                                 /* a space is charged as the id or URL it is  */
+/* the most bytes the body may take at that budget: Latin text, the kind
+ * that costs the most tokens a byte */
+#define ST_JEV_BODY_BYTES (ST_STATE_TOKENS * 100 / 28 + 8)
 
 /* ------------------------------------------------------------------ */
 /* output buffer with a hard cap                                       */
@@ -179,6 +200,136 @@ static size_t utf8_put(unsigned long cp, char *out)
     out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
     out[3] = (char)(0x80 | (cp & 0x3F));
     return 4;
+}
+
+/* decode one character: its length — 1 for a byte that starts no sequence
+ * — and its code point (0xFFFD for such a byte) */
+static int utf8_next(const char *s, size_t avail, unsigned long *cp)
+{
+    int n = utf8_len(s, avail);
+    const unsigned char *p = (const unsigned char *)s;
+    unsigned long v;
+    if (!n) {
+        *cp = 0xFFFD;
+        return 1;
+    }
+    v = n == 2 ? (p[0] & 0x1F) : n == 3 ? (p[0] & 0x0F) : n == 4 ? (p[0] & 0x07) : p[0];
+    for (int i = 1; i < n; i++)
+        v = (v << 6) | (p[i] & 0x3F);
+    *cp = v;
+    return n;
+}
+
+/* CJK ideographs, kana and Hangul: scripts whose characters cost about one
+ * token each, where Latin text costs about one token per four bytes */
+static int is_cjk(unsigned long cp)
+{
+    return (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF) ||
+           (cp >= 0x20000 && cp <= 0x3FFFF);
+}
+
+static int is_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static int is_run_char(char c)
+{
+    return c > 0x20 && c < 0x7f;            /* ASCII, and no space */
+}
+
+/* the separators and signs of dates, times, card and order numbers, amounts:
+ * next to a digit each is a token of its own */
+#define ST_NUM_PUNCT " \n-:./,%+#()$"
+
+/* a link: about half a token a character */
+static int is_url(const char *s, size_t n)
+{
+    for (size_t i = 0; i + 3 <= n; i++)
+        if (!memcmp(s + i, "://", 3))
+            return 1;
+    return n >= 4 && !strncasecmp(s, "www.", 4);
+}
+
+/* the next piece of s at i: *len its length, the return value its cost in
+ * hundredths of a token. The numbers are what the tokenizer laya-multilingual
+ * ships with was measured to charge, rounded up:
+ *   - a CJK character 0.38-0.86 (zh 0.66, ja 0.38, ko 0.63), a symbol or
+ *     punctuation of the same width (U+2000-U+2BFF: dashes, quotes, arrows,
+ *     stars) about 0.88, a digit 0.97 — digits form no words — and so is
+ *     every separator next to a digit: 1.0;
+ *   - a run of ST_RUN_MIN or more ASCII characters without a space that
+ *     mixes letters and digits is charged whole: a URL at 0.5 (measured
+ *     0.44-0.50), anything else — a tracking or order number, a key — at
+ *     1.0, the most a character can cost (measured 0.69-0.90);
+ *   - any other byte 0.28 (Latin prose takes 0.17-0.18, the other scripts
+ *     at most 0.78 of that); the byte a JSON string escape adds to a quote,
+ *     a backslash or a line end is counted too */
+static size_t piece_cost100(const char *s, size_t n, size_t i, int *len)
+{
+    unsigned char c = (unsigned char)s[i];
+    *len = 1;
+    if (is_run_char(s[i]) && (i == 0 || !is_run_char(s[i - 1]))) {
+        size_t j = i;
+        int digit = 0, letter = 0;
+        while (j < n && is_run_char(s[j])) {
+            digit |= is_digit(s[j]);
+            letter |= (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z');
+            j++;
+        }
+        if (j - i >= ST_RUN_MIN && digit && letter) {
+            *len = (int)(j - i);
+            return (j - i) * (is_url(s + i, j - i) ? 50 : 100);
+        }
+    }
+    if (c < 0x80) {
+        if (is_digit(s[i]))
+            return 100;
+        if (strchr(ST_NUM_PUNCT, c) &&
+            ((i > 0 && is_digit(s[i - 1])) || (i + 1 < n && is_digit(s[i + 1]))))
+            return 100;
+        return (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t')
+                   ? 56 : 28;
+    }
+    unsigned long cp;
+    *len = utf8_next(s + i, n - i, &cp);
+    return *len == 3 && (is_cjk(cp) || (cp >= 0x2000 && cp <= 0x2BFF))
+               ? 100 : (size_t)*len * 28;
+}
+
+static size_t est100(const char *s, size_t n)
+{
+    size_t t = 0;
+    for (size_t i = 0; i < n; ) {
+        int k;
+        t += piece_cost100(s, n, i, &k);
+        i += (size_t)k;
+    }
+    return t;
+}
+
+/* the longest prefix of s that costs at most budget100 hundredths of a
+ * token, cut after a whole character */
+static size_t fit_tokens(const char *s, size_t n, size_t budget100)
+{
+    size_t i = 0, t = 0;
+    while (i < n) {
+        int k;
+        size_t c = piece_cost100(s, n, i, &k);
+        if (t + c > budget100) {
+            /* a long run that no longer fits whole: what fits of it */
+            if (k > 1)
+                while (i < n && is_run_char(s[i]) && t + c / (size_t)k <= budget100) {
+                    t += c / (size_t)k;
+                    i++;
+                }
+            break;
+        }
+        t += c;
+        i += (size_t)k;
+    }
+    return i;
 }
 
 /* ------------------------------------------------------------------ */
@@ -602,6 +753,33 @@ static void emit_headers(Out *o, const HField *fl, int nf)
     }
 }
 
+/* one header field as a single line: its RFC 2047 words decoded, line ends
+ * and tabs turned into spaces, both ends trimmed, at most cap bytes */
+static void field_text(const HField *fl, int nf, const char *name,
+                       char *out, size_t cap)
+{
+    Out o = { out, cap, 0 };
+    for (int i = 0; i < nf; i++) {
+        if (strcasecmp(fl[i].name, name))
+            continue;
+        char dec[ST_HDR_VAL_MAX * 3 + 8];
+        rfc2047_decode(fl[i].value, dec, sizeof dec);
+        for (const char *p = dec; *p; p++) {
+            char c = *p == '\r' || *p == '\n' || *p == '\t' ? ' ' : *p;
+            out_put(&o, &c, 1);
+        }
+        break;
+    }
+    o.used = utf8_tail(o.d, o.used);
+    size_t b0 = 0;
+    while (b0 < o.used && (o.d[b0] == ' ' || o.d[b0] == '\t'))
+        b0++;
+    while (o.used > b0 && (o.d[o.used - 1] == ' ' || o.d[o.used - 1] == '\t'))
+        o.used--;
+    memmove(o.d, o.d + b0, o.used - b0);
+    o.d[o.used] = 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* body text                                                           */
 /* ------------------------------------------------------------------ */
@@ -984,28 +1162,39 @@ static void walk(const MimeNode *n, Walk *w)
         note_attachment(n, w);             /* counted once, in the first pass */
 }
 
+/* the message as a MIME tree. One that starts with the blank line that
+ * should end the headers has no headers at all: it is one text part, and
+ * `*bare` is that part (nothing to free). Returns NULL when the message
+ * cannot be parsed. */
+static MimeNode *parse_message(const char *msg, size_t len, MimeNode *bare,
+                               int *is_bare)
+{
+    *is_bare = 0;
+    if (!len)
+        return NULL;
+    if (msg[0] == '\n' || (msg[0] == '\r' && len > 1 && msg[1] == '\n')) {
+        memset(bare, 0, sizeof *bare);
+        snprintf(bare->type, sizeof bare->type, "text");
+        snprintf(bare->subtype, sizeof bare->subtype, "plain");
+        snprintf(bare->encoding, sizeof bare->encoding, "7BIT");
+        bare->body_off = msg[0] == '\r' ? 2 : 1;
+        bare->body_len = len - bare->body_off;
+        *is_bare = 1;
+        return bare;
+    }
+    return mime_parse(msg, len, 0, len);
+}
+
 char *spam_text_extract(const char *msg, size_t len, size_t cap)
 {
     char *out = malloc(cap + 1);
     if (!out)
         return NULL;
-    /* a message without a single header line — it starts with the blank line
-     * that should end the headers — is one text part and nothing else */
+    /* below ST_RAW_MIN there is no room to structure anything */
     MimeNode bare;
-    MimeNode *root = NULL;
-    if (len && cap >= ST_RAW_MIN) {
-        if (msg[0] == '\n' || (msg[0] == '\r' && len > 1 && msg[1] == '\n')) {
-            memset(&bare, 0, sizeof bare);
-            snprintf(bare.type, sizeof bare.type, "text");
-            snprintf(bare.subtype, sizeof bare.subtype, "plain");
-            snprintf(bare.encoding, sizeof bare.encoding, "7BIT");
-            bare.body_off = msg[0] == '\r' ? 2 : 1;
-            bare.body_len = len - bare.body_off;
-            root = &bare;
-        } else {
-            root = mime_parse(msg, len, 0, len);
-        }
-    }
+    int is_bare = 0;
+    MimeNode *root = cap >= ST_RAW_MIN ? parse_message(msg, len, &bare, &is_bare)
+                                       : NULL;
     if (!root) {
         size_t n = len < cap ? len : cap;  /* not parseable: the raw prefix, as before */
         size_t k = 0;
@@ -1070,4 +1259,107 @@ char *spam_text_extract(const char *msg, size_t len, size_t cap)
     o.used = utf8_tail(o.d, o.used);
     o.d[o.used] = 0;
     return o.d;
+}
+
+/* ------------------------------------------------------------------ */
+/* the message as fields (the Jev-compatible state)                    */
+/* ------------------------------------------------------------------ */
+
+int spam_fields_extract(const char *msg, size_t len,
+                        char **osubject, char **ofrom, char **obody, char **oatts)
+{
+    *osubject = *ofrom = *obody = *oatts = NULL;
+    char sub[ST_JEV_FIELD_MAX + 1], frm[ST_JEV_FIELD_MAX + 1];
+    char att[ST_JEV_ATT_MAX + 1];
+    sub[0] = frm[0] = att[0] = 0;
+    char *raw = malloc(ST_JEV_BODY_BYTES + 1);
+    if (!raw)
+        return -1;
+    Out ro = { raw, ST_JEV_BODY_BYTES, 0 };
+
+    MimeNode bare;
+    int is_bare = 0;
+    MimeNode *root = parse_message(msg, len, &bare, &is_bare);
+    Walk w;
+    memset(&w, 0, sizeof w);
+    w.base = msg;
+    w.out = &ro;
+    if (root) {
+        HField *fl = calloc(ST_FIELDS_MAX, sizeof *fl);
+        if (fl) {
+            int nf = parse_fields(msg, root->hdr_len, fl, ST_FIELDS_MAX);
+            field_text(fl, nf, "Subject", sub, sizeof sub - 1);
+            field_text(fl, nf, "From", frm, sizeof frm - 1);
+            free(fl);
+        }
+        walk(root, &w);
+        if (!w.nparts) {                   /* no plain text anywhere: the HTML then */
+            w.html = 1;
+            walk(root, &w);
+        }
+        if (!is_bare)
+            mime_free(root);
+    } else {
+        /* not parseable: the raw prefix is all there is. A byte that starts
+         * no character becomes '?', so the state stays valid UTF-8 */
+        for (size_t i = 0; i < len && ro.used < ro.cap && msg[i]; ) {
+            int k = utf8_len(msg + i, len - i);
+            if (k) {
+                out_put(&ro, msg + i, (size_t)k);
+                i += (size_t)k;
+            } else {
+                out_put(&ro, "?", 1);
+                i++;
+            }
+        }
+    }
+
+    /* what was left out of the text */
+    if (w.natt) {
+        Out ao = { att, sizeof att - 1, 0 };
+        out_puts(&ao, "[attachments not shown: ");
+        for (int i = 0; i < w.natt; i++) {
+            if (i)
+                out_puts(&ao, "; ");
+            out_puts(&ao, w.items[i]);
+        }
+        if (w.natt_more)
+            out_fmt(&ao, "; +%d more", w.natt_more);
+        out_puts(&ao, "]");
+        ao.used = utf8_tail(ao.d, ao.used);
+        ao.d[ao.used] = 0;
+    }
+
+    /* the body takes what the other fields leave of the budget */
+    size_t budget = ST_STATE_TOKENS * 100 - ST_STATE_FIXED * 100
+                  - est100(sub, strlen(sub)) - est100(frm, strlen(frm))
+                  - est100(att, strlen(att));
+    if (budget < 200 * 100)
+        budget = 200 * 100;
+    ro.used = utf8_tail(ro.d, ro.used);    /* the buffer cap may cut a character */
+    size_t b0 = 0;                         /* no leading or trailing whitespace */
+    while (b0 < ro.used && (raw[b0] == ' ' || raw[b0] == '\t' ||
+                            raw[b0] == '\n' || raw[b0] == '\r'))
+        b0++;
+    while (ro.used > b0 && (raw[ro.used - 1] == ' ' || raw[ro.used - 1] == '\t' ||
+                            raw[ro.used - 1] == '\n' || raw[ro.used - 1] == '\r'))
+        ro.used--;
+    memmove(raw, raw + b0, ro.used - b0);
+    ro.used -= b0;                        /* what moved is all there is */
+    ro.used = fit_tokens(raw, ro.used, budget);
+    raw[ro.used] = 0;
+
+    *obody = raw;
+    *osubject = strdup(sub);
+    *ofrom = strdup(frm);
+    *oatts = strdup(att);
+    if (!*osubject || !*ofrom || !*oatts) {
+        free(*osubject);
+        free(*ofrom);
+        free(raw);
+        free(*oatts);
+        *osubject = *ofrom = *obody = *oatts = NULL;
+        return -1;
+    }
+    return 0;
 }

@@ -30,9 +30,16 @@
  *   "greylist":        0,             greylist inbound MX mail (1 = on;
  *                                     off by default, enable explicitly)
  *   "spam_filter":     0,             external spam classifier (opt-in)
+ *   "spam_api_protocol": "openai",    "openai" (chat/completions) or "jev"
+ *                                     (Jev-compatible /v1/systemone)
+ *   "spam_filter_level": "balanced",  how readily the jev protocol files a
+ *                                     mail as junk: "strict" (0.30),
+ *                                     "balanced" (0.50) or "lenient" (0.70)
  *   "spam_api_url":    "",            e.g. http://127.0.0.1:8000/v1/chat/completions
+ *                                     or http://127.0.0.1:8000/v1/systemone
  *   "spam_api_key":    "",            bearer token, if the API needs one
- *   "spam_api_model":  "laya",        model id at the API
+ *   "spam_api_model":  "laya",        model id at the API (jev: "" = the
+ *                                     server picks its checkpoint itself)
  *   "spam_api_timeout": 20,           seconds; failures deliver to INBOX
  *   "server_ip":       "",            邮箱服务器公网 IP (DNS guide prefill)
  *   "web_admin_user":  "",            set by `cmailctl webadmin`
@@ -81,6 +88,10 @@ void config_defaults(Config *cfg)
     cfg->greylist       = 0;
     /* spam classifier: opt-in, empty url disables (mail never rejected) */
     cfg->spam_filter    = 0;
+    snprintf(cfg->spam_api_protocol, sizeof cfg->spam_api_protocol,
+             SPAM_PROTO_OPENAI);
+    snprintf(cfg->spam_filter_level, sizeof cfg->spam_filter_level,
+             SPAM_LEVEL_BALANCED);
     cfg->spam_api_url[0]    = 0;
     cfg->spam_api_key[0]    = 0;
     snprintf(cfg->spam_api_model, sizeof cfg->spam_api_model, "laya");
@@ -192,6 +203,20 @@ int config_load(const char *path, Config *cfg)
     cfg_str(cfg->dkim_key,      sizeof cfg->dkim_key,      root, "dkim_key");
     cfg_int(&cfg->greylist,      root, "greylist");
     cfg_int(&cfg->spam_filter,     root, "spam_filter");
+    cfg_str(cfg->spam_api_protocol, sizeof cfg->spam_api_protocol, root,
+            "spam_api_protocol");
+    /* anything but the two known names means the default (the web UI
+     * validates the field; hand-edited config.json gets the same here) */
+    if (strcmp(cfg->spam_api_protocol, SPAM_PROTO_JEV))
+        snprintf(cfg->spam_api_protocol, sizeof cfg->spam_api_protocol,
+                 SPAM_PROTO_OPENAI);
+    cfg_str(cfg->spam_filter_level, sizeof cfg->spam_filter_level, root,
+            "spam_filter_level");
+    /* the same for the three names of the filter level */
+    if (strcmp(cfg->spam_filter_level, SPAM_LEVEL_STRICT) &&
+        strcmp(cfg->spam_filter_level, SPAM_LEVEL_LENIENT))
+        snprintf(cfg->spam_filter_level, sizeof cfg->spam_filter_level,
+                 SPAM_LEVEL_BALANCED);
     cfg_str(cfg->spam_api_url,   sizeof cfg->spam_api_url,   root, "spam_api_url");
     cfg_str(cfg->spam_api_key,   sizeof cfg->spam_api_key,   root, "spam_api_key");
     cfg_str(cfg->spam_api_model, sizeof cfg->spam_api_model, root, "spam_api_model");
@@ -293,6 +318,8 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddStringToObject(root, "dkim_key",         cfg->dkim_key);
     cJSON_AddNumberToObject(root, "greylist",         (double)cfg->greylist);
     cJSON_AddNumberToObject(root, "spam_filter",      (double)cfg->spam_filter);
+    cJSON_AddStringToObject(root, "spam_api_protocol", cfg->spam_api_protocol);
+    cJSON_AddStringToObject(root, "spam_filter_level", cfg->spam_filter_level);
     cJSON_AddStringToObject(root, "spam_api_url",   cfg->spam_api_url);
     cJSON_AddStringToObject(root, "spam_api_key",   cfg->spam_api_key);
     cJSON_AddStringToObject(root, "spam_api_model", cfg->spam_api_model);

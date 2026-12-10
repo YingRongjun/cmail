@@ -7,7 +7,7 @@
 
 安全与身份能力齐全:**TLS 全覆盖**(客户端端口 TLS-only)、**DKIM 签名**、
 **出站直投 relay**、**灰名单**、**认证失败限速**、**软删除留痕**,并可通过
-**OpenAI 兼容的决策模型 API** 做内容级垃圾分类。
+决策模型 API(OpenAI 兼容或 Jev 兼容)做内容级垃圾分类。
 
 ```
 外部 MTA ──SMTP:25──▶ ┌────────────────────────────┐
@@ -33,7 +33,7 @@
 | SMTP AUTH | LOGIN/PLAIN(仅 TLS 连接提供);登录名兼容 `user@本域`(自动剥离本域后缀);与 IMAP/POP3/管理台共用认证失败限速 |
 | 出站直投 relay | 认证会话可发外域:MX 解析(自实现 UDP DNS)→ 25 端口投递 → 机会式 STARTTLS;磁盘队列 + 指数退避重试(5 分钟起步,48 小时放弃)→ 永久失败自动退信;出站邮件 **DKIM 签名**(rsa-sha256 relaxed/relaxed) |
 | 灰名单 | 入站 MX 邮件严格三元组(来源 /24 + 发件人 + 收件人):未知三元组 450,正规 MTA 重试自动转正白名单;`cmailctl greylist [list\|clear\|allow]` 管理;可整体关闭 |
-| 决策模型外挂 | DATA 接收后调用 **OpenAI 兼容 API** 做内容级分类(如本地部署的开源模型),送给模型的是**解码后的文本**(主题与正文转 UTF-8、HTML 去标签;附件只列出文件名,不送内容;上限 16 KiB):响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
+| 决策模型外挂 | DATA 接收后调用决策模型 API 做内容级分类,协议二选一(`spam_api_protocol`,见[决策模型协议](#决策模型协议)):**OpenAI 兼容**——送给模型的是**解码后的文本**(主题与正文转 UTF-8、HTML 去标签;附件只列出文件名,不送内容;上限 16 KiB),响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;**Jev 兼容**(TypeSafe Jev、laya)——邮件按字段组成 state,提示词是内置的两个问题,回答是概率。junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
 | 软删除留痕 | 客户端删除(EXPUNGE/POP3 DELE)**不物理删除**,消息移入 `<用户根>/.retention/<文件夹>/` 保留(带删除时间戳与标志),并写审计日志;服务器自身实现 `UID EXPUNGE`(RFC 4315) |
 | TLS 证书自动化 | 管理台修改域名/主机名保存时**自动重签自签名证书**(CN=主机名,SAN 覆盖域名),旧证书保留 `.bak-<时间戳>` 留痕 |
 | 邮箱配额 | `mailbox_quota` 支持 `5G`/`512M`/`500K`/字节 等写法(config.json 保留原样,webui 人可读显示):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
@@ -121,7 +121,7 @@ journalctl --user -u cmail-web -f                      # 管理台日志
 |------|------|
 | 配置参数 | 四个标签页(基本 / 端口与 TLS / 安全防护 / 决策模型)分表保存;保存时弹出自定义确认框:可选**保存并重启**(立即生效)。修改域名/主机名自动**重签 TLS 证书**;「域名解析设置指南」按当前域名生成 MX/A/SPF/DKIM 记录并支持一键复制 |
 | 安全防护 | 灰名单开关(element-ui 风格 switch + 帮助弹窗)、认证失败限速参数、并发上限 |
-| 决策模型 | 开关、API 地址/密钥/模型 id/超时;仅支持 OpenAI 兼容接口,失败 fail-open 说明 |
+| 决策模型 | 开关、协议(OpenAI 兼容 / Jev 兼容)、过滤力度(严格 0.3 / 平衡 0.5 / 宽松 0.7)、API 地址/密钥/模型 id/超时;失败 fail-open 说明 |
 | 用户管理 | 用户列表、增删、改密(复用 `cmailctl` 子进程,无 shell) |
 | 诊断 | `cmailctl selftest`、journal 最近日志、端口连通性指示灯 |
 
@@ -181,9 +181,11 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "mailbox_quota":   "5G",                  // 保留原样字符串;解析失败兜底 1GB;0/空 = 不限
     "greylist":        0,
     "spam_filter":     0,
-    "spam_api_url":    "",                       // OpenAI 兼容端点
+    "spam_api_protocol": "openai",               // openai | jev,见“决策模型协议”
+    "spam_filter_level": "balanced",             // strict 0.3 | balanced 0.5 | lenient 0.7(jev 协议的可疑阈值)
+    "spam_api_url":    "",                       // OpenAI 兼容端点;jev 为 http://127.0.0.1:8000/v1/systemone
     "spam_api_key":    "",
-    "spam_api_model":  "",
+    "spam_api_model":  "",                       // jev 协议下留空 = 由服务端选择
     "spam_api_timeout": 20,                      // 秒;超时即投收件箱
     "dkim_key":        "./certs/dkim.key"
 }
@@ -192,6 +194,57 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
 改完配置 `systemctl --user restart cmail` 生效(管理台保存时会询问是否
 顺带重启)。
 
+### 决策模型协议
+
+`spam_api_protocol` 选择 `cmaild` 调用决策模型的协议,其余 `spam_api_*` 两边通用。
+
+**`openai`**(默认):OpenAI 兼容的 `/v1/chat/completions` 风格端点(云端模型,或本地按同样方式
+提供服务的模型)。请求是 system 提示词加邮件文本,响应里的
+`{"decision":"clean"|"junk"|"spam","score":0-1}` 就是判定。
+
+**`jev`**:Jev 兼容的 `/v1/systemone` 端点——TypeSafe 的 Jev,或 laya 自带的 Jev 兼容接口
+(本地部署时如 `http://127.0.0.1:8000/v1/systemone`;`spam_api_key` 填服务端设置的 API key,
+`spam_api_model` 留空则由服务端选择检查点,连 Jev 官方接口时填它要求的模型名)。
+这类模型不生成文字:邮件按字段组成 `state`,任务写成带选项说明的问题,回答是每个问题的概率。
+这个协议没有 system 提示词,cmail 内置的提示词是下面两个问题:
+
+```json
+{"is_spam": {"type": "noul",
+             "instructions": "Is this email unsolicited spam or bulk marketing?"},
+ "kind":    {"type": "choice", "instructions": "What kind of email is `body`?",
+             "criteria": {"conversation": "people writing to each other",
+                          "own_notice": "an automated notice about the recipient's own account, order, bill or booking",
+                          "promotion": "an advertisement or newsletter",
+                          "fraud": "a scam or phishing"}}}
+```
+
+`state` 是 `{"subject": …, "from": …, "body": …, "attachments": …}`:字段内容与 OpenAI 协议
+所送的文本相同(解码、转 UTF-8、HTML 去标签、附件只列名字),合计限制在约 900 token——
+laya 的上下文是 1024 token,留给邮件的约 965 个;估算按分词器实测计价(CJK 字符、数字各约 1 个 token,
+西文每字节约 0.17–0.28 个,长链接每字符 0.5 个)。判定取
+`min(P(is_spam), 1 − P(own_notice))`:≥ 0.90 记为 spam,到了**过滤力度**(`spam_filter_level`)
+的阈值记为 junk,否则 clean;junk 和 spam 都进垃圾邮件文件夹,区别只在 `X-Spam-Flag` 头(YES / NO)。
+过滤力度在管理台“决策模型”页选,也可以直接写配置:`strict`(严格,0.3)、`balanced`(平衡,0.5,默认)、
+`lenient`(宽松,0.7),其它值按 `balanced` 处理;它只用于 Jev 协议——OpenAI 兼容协议下
+clean / junk / spam 是模型回答的,没有阈值。
+服务端答 429 / 503 / 529 时在 `spam_api_timeout` 内重试;其余状态码、无法使用的应答和超时
+一律 fail-open。
+
+⚠️ 准确率提示:上面两个问题的措辞,是在 laya-multilingual 检查点上用 74 封标注邮件比较约
+45 种问法后选定的。按 cmail 实际发出的请求复测,三档过滤力度在同一批邮件上的表现:
+
+| 过滤力度 | 垃圾/诈骗 36 封进垃圾箱 | 正常邮件 32 封被误放 | 订阅营销 6 封进垃圾箱 |
+|---|---|---|---|
+| 严格(0.3) | 36/36 | 11/32 | 4/6 |
+| 平衡(0.5,默认) | 36/36 | 6/32 | 4/6 |
+| 宽松(0.7) | 33/36 | 5/32 | 4/6 |
+
+严格档在这批邮件上没有多拦住垃圾,却多误放了 5 封正常邮件(工资条、验证码、一封回复、两封报价/发票);
+宽松档少误放 1 封(一封求职邮件),代价是漏 3 封(“在吗?”、SEO 推广、钓鱼的登录提醒)。
+平衡档误放的 6 封是信用卡账单、火车票、退信、两封订单发货这类收件人自己业务的通知,外加那封求职邮件;
+同一批邮件上,大模型是 36/36 和 3/32。laya 的文档也写明它的基础检查点“是一个用来做专门化的快速底座,
+不是零样本决策引擎”:要更准,需要用自己标注的邮件做微调。
+
 ## 工程结构
 
 ```
@@ -199,7 +252,7 @@ src/                 C 服务端(cmaild + cmailctl)
   smtp.c pop3.c imap.c  三协议服务器
   outbound.c            出站直投 relay(队列/重试/退信/DKIM)
   greylist.c spam.c     灰名单 / 决策模型客户端
-  spamtext.c            送给决策模型的文本:解码头与正文、转 UTF-8、去标签
+  spamtext.c            送给决策模型的文本:解码头与正文、转 UTF-8、去标签;Jev 协议用的分字段 state
   maildir.c auth.c      Maildir++ 存储 / 用户认证
   config.c util.c log.c sha256.c mime.c tls.c dns.c dkim.c
 webapp/              Go 管理台(纯标准库) + templates/
@@ -214,7 +267,8 @@ tests/               端到端协议/安全/回归测试套件(见下)
 `tests/` 内含端到端协议测试(SMTP/POP3/IMAP 全命令与错误路径)、TLS 专项、
 Web 管理台功能测试(CSRF/防篡改)、加固回归(限速/UID 高水位/UIDPLUS/
 软删除/证书重签)、ASan/LSan 全流量插桩复检(0 泄漏),以及灰名单 23 项、
-垃圾分类端到端、分类用文本提取(编码/附件/随机输入的属性测试)、配置页渲染断言等专项套件。
+垃圾分类端到端(OpenAI 兼容与 Jev 兼容两种协议)、分类用文本提取(编码/附件/随机输入的
+属性测试,含 Jev 协议的分字段 state 与 token 预算)、配置页渲染断言等专项套件。
 
 垃圾分类套件的 M-1 锚定用例(`spam_api_url` 配满 511 字符、走默认端口;
 `tests/test_spam_asan.sh --mutant` 可验证该用例确实能抓到修复前的栈越界)
@@ -237,6 +291,8 @@ UID 高水位解析笔误(UID 永久失效)、SEARCH 缓存跨消息泄漏、Mai
 - 不支持 IDLE 推送(NOOP 携带 EXISTS 更新兜底)、CONDSTORE/QRESYNC;
   不支持多实例分布式部署
 - 深层嵌套 MIME 解析有限(message/rfc822 一层)
+- 决策模型的 Jev 兼容协议在未微调的 laya 检查点上准确率明显低于大模型
+  (自己业务的通知容易被误放,见[决策模型协议](#决策模型协议))
 - 用户名限 `[a-z0-9._-]`(首字符字母数字)
 
 ## 开源协议
