@@ -55,7 +55,10 @@ stop_mock()  { [ -f mock.pid ] && kill "$(cat mock.pid)" 2>/dev/null; rm -f mock
 wait_1465_free() { for i in 1 2 3 4 5 6 7 8 9 10; do \
     ss -tln | grep -q ':1465 ' || return 0; sleep 0.3; done; return 1; }
 
-# instance: greylist off (independent coverage), spam filter ON → mock
+# instance: greylist off (independent coverage), spam filter ON → mock.
+# The protocol and the filter level are pinned to their defaults: the live
+# config may be on the Jev-compatible protocol, and cases A-O are the
+# OpenAI-compatible one (the Jev cases P-AD set the protocol themselves)
 python3 -c "
 import json
 cfg = json.load(open('$HOME/cmail/config.json'))
@@ -66,6 +69,7 @@ cfg.update({'smtp_port':0,'pop3_port':0,'imap_port':0,
             'greylist':0,'spam_filter':1,'mailbox_quota':0,
             'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions',
             'spam_api_key':'testkey123','spam_api_model':'mock-model',
+            'spam_api_protocol':'openai','spam_filter_level':'balanced',
             'spam_api_timeout':5,'verbose':0})
 json.dump(cfg, open('config.json','w'))"
 (cd "$TESTS_DIR" && go build -o /tmp/spam_mock spam_mock_api.go) || exit 1

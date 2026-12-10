@@ -19,6 +19,8 @@ P=$(ss -tlnp | grep ':18090' | grep -oP 'pid=\K[0-9]+' | head -1)
 [ -n "$P" ] && { kill "$P"; sleep 0.5; }
 
 rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
+# the protocol and the filter level at their defaults, whatever the live
+# config is on: the round trip below starts from openai / balanced
 python3 -c "
 import json
 cfg = json.load(open('$HOME/cmail/config.json'))
@@ -26,6 +28,7 @@ cfg['tls_cert'] = '/nonexistent.crt'; cfg['tls_key'] = '/nonexistent.key'
 cfg['greylist'] = 1; cfg['spam_filter'] = 1
 cfg['spam_api_url'] = 'http://127.0.0.1:18081/v1/chat/completions'
 cfg['spam_api_key'] = 'testkey'; cfg['spam_api_model'] = 'laya'
+cfg['spam_api_protocol'] = 'openai'; cfg['spam_filter_level'] = 'balanced'
 cfg['spam_api_timeout'] = 5
 json.dump(cfg, open('config.json','w'))"
 CRED=$("$HOME/cmail/cmailctl" -c config.json webadmin 2>/dev/null)
