@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # one-shot: build a test instance with dkim key, run cmailweb, verify the
-# config page renders the 4 tabs + DNS guide + radio + copy buttons.
+# config page renders the 4 tabs + DNS guide + switches + copy buttons.
+# The test console listens on 18090. Production (8090) is never touched:
+# this used to kill whatever listened on 8090 — the production console.
 set -u
+umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-web
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
 
-for p in $(pgrep -x cmailweb); do
-    [ "$p" != "$(systemctl --user show cmail-web -p MainPID --value 2>/dev/null)" ] \
-        && kill "$p" 2>/dev/null
-done
-P8090=$(ss -tlnp | grep ':8090' | grep -oP 'pid=\K[0-9]+' | head -1)
-[ -n "$P8090" ] && { kill "$P8090"; sleep 0.5; }
+P=$(ss -tlnp | grep ':18090' | grep -oP 'pid=\K[0-9]+' | head -1)
+[ -n "$P" ] && { kill "$P"; sleep 0.5; }
 
 rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
 python3 -c "
@@ -23,8 +22,9 @@ cfg['spam_api_key'] = 'testkey'; cfg['spam_api_model'] = 'laya'
 cfg['spam_api_timeout'] = 5
 cfg['dkim_key'] = '$HOME/cmail/certs/dkim.key'
 json.dump(cfg, open('config.json','w'))"
-"$HOME/cmail/cmailctl" -c config.json webadmin 2>/dev/null \
-    | sed -n 's/^username:[[:space:]]*//;s/^password:[[:space:]]*//p' > .cred
+CRED=$("$HOME/cmail/cmailctl" -c config.json webadmin 2>/dev/null)
+printf '%s\n%s\n' "$(echo "$CRED" | sed -n 's/^username:[[:space:]]*//p')" \
+                    "$(echo "$CRED" | sed -n 's/^password:[[:space:]]*//p')" > .cred
 nohup "$HOME/cmail/cmailweb" -root "$W" -addr 127.0.0.1:18090 \
     > w.log 2>&1 < /dev/null &
 sleep 1.5
@@ -69,8 +69,6 @@ def req(method, path, form=None):
         nm, _, rest = raw.partition("=")
         val = rest.split(";", 1)[0]
         if val and "Max-Age=0" not in raw:
-            jar.pop(nm.strip(), None)
-        else:
             jar[nm.strip()] = val
     c.close()
     return r.status, data, loc
@@ -78,17 +76,23 @@ import urllib.parse
 st, b, loc = req("GET", "/login")
 tok = re.search(r"_csrf.{1,4}value=.([0-9a-f]{20,128})", b).group(1)
 lines = open("/tmp/cmail-web/.cred").read().splitlines()
+assert len(lines) >= 2, "no web-admin credentials (cmailctl webadmin failed)"
 st, b, loc = req("POST", "/login/post",
                  {"_csrf": tok, "username": lines[0], "password": lines[1]})
 assert loc and "/config" in loc, "login failed"
 st, b, l = req("GET", "/config")
+import json, sys
+cfg = json.load(open("/tmp/cmail-web/config.json"))
+mx = cfg.get("hostname") or "mail." + cfg["domain"]      # the DNS guide follows the config
 checks = {
     "四 tab": len(re.findall(r"data-tab=.[a-z]+", b)) == 4,
     "DNS 按钮": "dnsGuideBtn" in b,
     "DNS 对话框": "dnsOverlay" in b and "域名解析设置指南" in b,
-    "MX 行动态域名": "mail.cftools.space" in b,
+    "MX 行主机名": mx in b,
     "DKIM 行": "mail._domainkey" in b and "v=DKIM1" in b,
-    "radio 按钮": "radio-btn" in b and 'name="spam_filter" value="1"' in b,
+    "决策模型开关": 'id="spamSwitch"' in b and 'name="spam_switch" value="1"' in b
+                   and 'name="spam_filter" id="spamFilterVal" value="1"' in b,
+    "协议下拉": 'id="spamApiProtocol"' in b and 'value="jev"' in b and "/v1/systemone" in b,
     "复制按钮": b.count("copybtn") >= 8,
     "OpenAI 备注": "OpenAI" in b,
     "灰名单开关": 'name="greylist"' in b,
@@ -97,9 +101,11 @@ ok = all(checks.values())
 for k, v in checks.items():
     print(("  ok    " if v else "  FAIL  ") + k)
 print("页面渲染验证:", "PASS" if ok else "FAIL")
+sys.exit(0 if ok else 1)
 VERIFY
 RC=$?
 P=$(ss -tlnp | grep ':18090' | grep -oP 'pid=\K[0-9]+' | head -1)
 [ -n "$P" ] && kill "$P"
 cd / || true; rm -rf "$W"
 echo "done RC=$RC"
+exit "$RC"
