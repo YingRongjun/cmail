@@ -59,7 +59,7 @@ def ssl_dirs():
 inc, lib = ssl_dirs()
 r = subprocess.run(
     ["cc", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-     "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE",
+     "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE", "-DSPAMTEXT_TEST",
      "-Wall", "-Wextra", "-Wshadow",
      "-I", os.path.join(SRC, "src"), "-I", os.path.join(SRC, "third_party", "cjson")]
     + inc
@@ -128,37 +128,164 @@ def fields(msgs):
     return r, outs
 
 
+def is_ascii_alnum(ch):
+    return "0" <= ch <= "9" or "a" <= ch <= "z" or "A" <= ch <= "Z"
+
+
+def is_run(ch):
+    return "!" <= ch <= "~"
+
+
+def char_cost(s, p, end):
+    """one character at p, as char_cost100 in spamtext.c charges it where the
+    text ends at `end` (nothing after it is looked at)"""
+    ch = s[p]
+    o = ord(ch)
+    if o >= 0x80:
+        nbytes = len(ch.encode("utf-8"))
+        wide = 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF \
+            or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x3FFFF or 0x2000 <= o <= 0x2BFF
+        return 1.0 if nbytes == 3 and wide else 0.28 * nbytes
+    if "0" <= ch <= "9" or (ch in " \n-:./,%+#()$" and (
+            (p > 0 and "0" <= s[p - 1] <= "9") or (p + 1 < end and "0" <= s[p + 1] <= "9"))):
+        return 1.0
+    if ch == "\n":
+        return 2.0 if p + 1 < end and s[p + 1] == "\n" else 1.0
+    if ch == "\r":
+        return 1.0
+    if ch == "\t":
+        return 2.0 if p > 0 and s[p - 1] in " \t" else 1.0
+    if ch == " ":
+        return 1.0 if (p > 0 and s[p - 1] in " \t") or (p + 1 < end and s[p + 1] == "\n") else 0.28
+    return 0.56 if ch in '"\\' else 0.28
+
+
+def run_add(u, s, a, k, end):
+    """the character at k added to the run that starts at a, as run_add() in
+    spamtext.c does it; u is [length, digits, what the characters cost one by
+    one, groups, has a letter, has an '@', the character before was a letter
+    or a digit, is a link]"""
+    alnum = is_ascii_alnum(s[k])
+    u[1] += "0" <= s[k] <= "9"
+    u[4] |= "a" <= s[k] <= "z" or "A" <= s[k] <= "Z"
+    u[5] |= s[k] == "@"
+    u[2] += char_cost(s, k, end)
+    u[0] += 1
+    u[3] += u[0] == 1 or alnum != u[6]
+    u[6] = alnum
+    u[7] |= (u[0] >= 3 and s[k - 2:k + 1] == "://") or (u[0] == 4 and s[a:k + 1].lower() == "www.")
+    return u
+
+
+def run_price(u):
+    """what a run costs, as run_cost100() in spamtext.c says"""
+    if u[5] or u[7]:
+        return u[1] + (u[0] - u[1]) * 0.45 + 2.0
+    if u[0] >= 12 and u[1] and u[4]:
+        return float(u[0])
+    return max(u[2], float(u[3]))
+
+
+def piece(s, i, end):
+    """(length, cost) of the next piece at i, as piece_cost100() in spamtext.c
+    returns it where the text ends at `end`"""
+    if is_run(s[i]) and (i == 0 or not is_run(s[i - 1])):
+        j = i
+        u = [0, 0, 0.0, 0, False, False, None, False]
+        while j < end and is_run(s[j]):
+            run_add(u, s, i, j, end)
+            j += 1
+        return j - i, run_price(u)
+    return 1, char_cost(s, i, end)
+
+
 def est_tokens(s):
     """the estimate spamtext.c keeps the state to, written out again here:
     a CJK character, a symbol of the same width (U+2000-U+2BFF), a digit and
-    a separator next to one is one token; a run of 12 or more ASCII
-    characters without a space that mixes letters and digits is charged
-    whole — a link at half a token a character, anything else at one; any
-    other byte costs 0.28, and the escape a JSON string needs for a quote, a
-    backslash or a line end doubles its byte"""
-    t = 0.0
-    runs = []
-    for m in re.finditer(r"[!-~]+", s):
-        piece = m.group()
-        if len(piece) >= 12 and re.search(r"\d", piece) and re.search(r"[A-Za-z]", piece):
-            t += (0.5 if "://" in piece or piece[:4].lower() == "www." else 1.0) * len(piece)
-            runs.append((m.start(), m.end()))
-    for p, ch in enumerate(s):
-        if any(a <= p < b for a, b in runs):
-            continue
-        o = ord(ch)
-        if o >= 0x80:
-            nbytes = len(ch.encode("utf-8"))
-            wide = 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF \
-                or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x3FFFF or 0x2000 <= o <= 0x2BFF
-            t += 1 if nbytes == 3 and wide else 0.28 * nbytes
-        elif "0" <= ch <= "9" or (
-                ch in " \n-:./,%+#()$" and ((p > 0 and "0" <= s[p - 1] <= "9")
-                                          or (p + 1 < len(s) and "0" <= s[p + 1] <= "9"))):
-            t += 1
-        else:
-            t += 0.28 * (2 if ch in '"\\\n\r\t' else 1)
+    a separator next to one is one token, a line break one (two when another
+    follows), a space beyond the first in a row one; a run of ASCII
+    characters without a space is charged as what it is — an address or a
+    link a token a digit, 0.45 any other character and two more, a run of 12
+    or more that mixes letters and digits a token a character, any other at
+    least one a group of letters and digits and one a group of signs; any
+    other byte costs 0.28, and the escape a JSON string needs for a quote or
+    a backslash adds its byte"""
+    t, i = 0.0, 0
+    while i < len(s):
+        k, c = piece(s, i, len(s))
+        t += c
+        i += k
     return t
+
+
+def fit_tokens(s, budget):
+    """fit_tokens() of spamtext.c, written out again here: how many
+    characters of s are kept. A run that does not fit whole leaves the stump
+    of it that does, priced as the end of the text: its last character sees
+    nothing after it, the one before it the new last one"""
+    eps = 1e-6                         # cmail counts in hundredths of a token
+    end = n = len(s)
+    i = 0
+    t = 0.0
+    while i < n:
+        k, c = piece(s, i, end)
+        if t + c > budget + eps:
+            a = i
+            u = [0, 0, 0.0, 0, False, False, None, False]
+            while i < n and is_run(s[i]):
+                v = u[:]
+                if v[0]:
+                    v[2] += char_cost(s, i - 1, end) - char_cost(s, i - 1, i)
+                run_add(v, s, a, i, i + 1)
+                if t + run_price(v) > budget + eps:
+                    break
+                u = v
+                i += 1
+            break
+        t += c
+        i += k
+    return i
+
+
+def c_est(texts, budget):
+    """the harness in --est mode over a batch:
+    (completed process or None, [(cost in hundredths of a token, bytes kept)])"""
+    paths = []
+    for i, s in enumerate(texts):
+        p = os.path.join(W, "e%d" % i)
+        with open(p, "wb") as f:
+            f.write(s.encode("utf-8"))
+        paths.append(p)
+    try:
+        r = subprocess.run([HARNESS, "--est", str(int(round(budget * 100)))] + paths, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, []
+    outs = []
+    try:
+        for line in r.stdout.decode("ascii").split("\n")[:len(paths)]:
+            a, b = line.split(" ")
+            outs.append((int(a), int(b)))
+    except ValueError:
+        pass
+    return r, outs
+
+
+def agrees(texts, budget):
+    """'' when cmail's estimate and its cut agree with the mirror on every
+    text; else the first disagreement"""
+    r, outs = c_est(texts, budget)
+    if r is None:
+        return "harness timed out"
+    if r.returncode != 0 or r.stderr or len(outs) != len(texts):
+        return "harness: exit %d, stderr %r, %d of %d results" % (r.returncode, r.stderr[-200:], len(outs), len(texts))
+    for s, (cost, kept) in zip(texts, outs):
+        want = fit_tokens(s, budget)
+        if abs(cost / 100.0 - est_tokens(s)) > 0.0051 or kept != len(s[:want].encode("utf-8")):
+            return "%r: cmail %.2f tokens, keeps %d bytes; the mirror %.2f, %d" % (
+                s[:60], cost / 100.0, kept, est_tokens(s), len(s[:want].encode("utf-8")))
+        if est_tokens(s[:want]) > budget + 1e-6:
+            return "%r: keeps %.2f tokens of %.2f" % (s[:60], est_tokens(s[:want]), budget)
+    return ""
 
 
 def fields_broken(f):
@@ -502,8 +629,8 @@ n = len(long_ascii[2])
 check("A: fields: 40000 bytes of English → about 3090 bytes, the budget kept",
       2950 <= n <= 3150 and fields_broken(long_ascii) is None, n)
 esc = one_fields(plain_mail('a"\n' * 5000, "esc"))
-check("A: fields: quote- and line-break-heavy text counts its JSON escapes",
-      fields_broken(esc) is None and 1500 < len(esc[2]) < n, len(esc[2]))
+check("A: fields: quote- and line-break-heavy text counts its JSON escapes: a fragment and a break a token each",
+      fields_broken(esc) is None and 800 < len(esc[2]) <= 870 and len(esc[2]) < n, len(esc[2]))
 many_f = one_fields(many)
 check("A: fields: a full attachment line and the body still fit the budget",
       fields_broken(many_f) is None and b"+4995 more" in many_f[3]
@@ -529,8 +656,104 @@ keyrun = one_fields(plain_mail(KEYRUN * 300, "key"))
 check("A: fields: a run of letters and digits that is no link counts a token a character",
       fields_broken(keyrun) is None and 780 <= len(keyrun[2]) <= 950, len(keyrun[2]))
 short_id = one_fields(plain_mail(("ref ABCDEF-xy " * 400), "short"))
-check("A: fields: short pieces without digits still count as plain text (a token per four bytes)",
-      fields_broken(short_id) is None and 2950 <= len(short_id[2]) <= 3150, len(short_id[2]))
+check("A: fields: short pieces without digits are a token each at the least, the rest plain text",
+      fields_broken(short_id) is None and 2550 <= len(short_id[2]) <= 2750, len(short_id[2]))
+
+# what a forwarded header line, a page of links or a line of signs costs the
+# server more than prose — measured on its tokenizer, and what threw the
+# first estimate off on real mail: an address 0.37-0.56 a token a character,
+# a line break one token and two before another, the second of two spaces
+# one, a fragment between two spaces one however short, "e.g." three
+PINNED = [
+    ("an address", "yrj@dentalwell.com.cn", 21 * 0.45 + 2),
+    ("an address with a number in it", "wu@126.com", 3 + 7 * 0.45 + 2),
+    ("a link without digits", "https://www.ccdental.com/patient/about-us", 41 * 0.45 + 2),
+    ("a link with numbers in it", "https://click.example-track.net/t/u?a=1&b=2", 2 + 41 * 0.45 + 2),
+    ("a long run of letters and digits", "a1B2c3D4e5F6g7H8i9J0", 20),
+    ("one break", "\n", 1), ("two breaks", "\n\n", 3), ("three breaks", "\n\n\n", 5),
+    ("five breaks", "\n\n\n\n\n", 9), ("a carriage return", "\r", 1),
+    ("one space between words", "kth kth", 2.28),
+    ("two spaces between words", "kth  kth", 3.28), ("a tab, then a tab", "kth\t\tkth", 5.0),
+    ("a space at the end of a line", "kth \nkth", 4.0),
+    ("a word", "kth", 1.0), ("three words", "kth kth kth", 3.56),
+    ("a sign after a word", "kth,", 2), ("a sign between spaces", "kth > kth", 3.56),
+    ("a long line of signs", "-----", 1.4), ("three signs apart", "> > >", 3.56),
+    ("dots between letters", "e.g. i.e. etc.", 10.56),
+    ("an entity left in the text", "kth &nbsp; kth", 5.56),
+    ("a date and a time", "2026-11-26 17:56", 16),
+    ("Chinese, and a Latin word in it", "中文Excel表格", 5.4),
+]
+for name, s, want in PINNED:
+    got = est_tokens(s)
+    check("A: estimate: " + name, abs(got - want) < 0.011, "%r: %.2f, expected %.2f" % (s, got, want))
+
+
+def norm(x):
+    """the whitespace plain_to_text leaves behind: tabs as spaces, no spaces
+    before a line end, one blank line at most"""
+    x = x.replace("\t", " ")
+    x = re.sub(r" +(?=\n|$)", "", x)
+    return re.sub(r"\n{3,}", "\n\n", x)
+
+
+def cut_matches(body, subject="cut"):
+    """of the body cmail keeps: it is within the budget, cmail and the mirror
+    make the same of it, it is the start of the body, and it uses the budget
+    up to less than one piece of it (plain_to_text may have changed the
+    body's whitespace on the way, so where exactly the cut falls is the
+    mirror's business above, text by text)"""
+    f = one_fields(plain_mail(body, subject))
+    sub, frm, kept, att = (x.decode() for x in f)
+    budget = 900 - 25 - est_tokens(sub) - est_tokens(frm) - est_tokens(att)
+    if fields_broken(f) is not None:
+        return "%s (%r)" % (fields_broken(f), [x[:30] for x in f])
+    a = agrees([x for x in (sub, frm, kept, att) if x], budget)
+    if a:
+        return a
+    if not norm(body).startswith(norm(kept)):
+        return "not the start of the body: %r" % kept[-40:]
+    if est_tokens(kept) < budget - 6.0:       # the start of an address jumps by two tokens and more
+        return "keeps only %.1f of %.1f tokens" % (est_tokens(kept), budget)
+    return ""
+
+
+CUTS = [
+    ("Chinese", "这是正文的中文内容，请审阅。" * 3000),
+    ("English", "word " * 8000),
+    ("quotes and breaks", 'a"\n' * 5000),
+    ("a bill of numbers", NUMBERS * 300),
+    ("a bill in Chinese", BILL * 300),
+    ("tracking links", LINK * 150),
+    ("keys", KEYRUN * 300),
+    ("short pieces", "ref ABCDEF-xy " * 400),
+    ("a forwarded header line, address after address",
+     "发件人: yrj@dentalwell.com.cn <mailto:yrj@dentalwell.com.cn> \n"
+     "收件人: Ann Zhu <ann.zhu@ccdental.com <mailto:ann.zhu@ccdental.com> >; haochiyuan@sina.com\n" * 200),
+    ("links without digits", "https://www.ccdental.com/patient/about-us\nhttps://mail.example-track.net/x\n" * 300),
+    ("blank line after line", "第一行内容。\n\n第二行内容。\n\n\n第三行。\n" * 300),
+    ("runs of spaces", "a  b   c    d\t\te \n" * 600),
+    ("signs and short pieces", "e.g. i.e. etc. OK > > > &nbsp; :-) \n" * 300),
+    ("a number with its unit", "128GB 256核 3条 88.88% ￥1,234.56 " * 300),
+]
+for name, body in CUTS:
+    why = cut_matches(body)
+    check("A: fields: %s: what is kept is within the budget, and costs what cmail says" % name, why == "", why or "ok")
+
+# cmail's own arithmetic against the mirror, text by text and budget by
+# budget: what a text costs, and where the cut falls — inside a word, an
+# address, a link, right before or after a sign, at every size of budget
+SMALL = ["word word", "e.g.", "a@b.c", "www.a.b", "www", "www.", "WWW.EXAMPLE.ORG", "https://",
+         "https:/", "ab://", "://x", "mailto:x@y.z", "a1b2c3d4e5f", "a1B2c3D4e5F6g7H8i9J0 a1B2",
+         "中文字", "a\n\nb", "x  y", "\t\t", "中文 OK 中文\n\n", "a" * 50, "0" * 30, "-" * 40,
+         ">$1,234", "2026.", "(021) 1234", "ü", "😀", "a😀b", "€", "——", "★※→", "kth, kth. kth!",
+         'say "hi" \\ bye', "3.5%", "No.7", "U.S. a.m.", "x-y-z", "__init__ (c) 2026",
+         "Dear sir,\r\n\r\nThanks.\r\n", "2026-11-26 17:56:32 ", "yrj@dentalwell.com.cn ",
+         "<mailto:yrj@dentalwell.com.cn>", "Order 4821 of 2026-12-10: 3 items.", "x" * 3215, "5" * 400]
+EST_TEXTS = SMALL + [b.encode("utf-8")[:700].decode("utf-8", "ignore") for _, b in CUTS]
+for budget in (0, 1, 3, 99, 100, 101, 333, 1234.5, 866.15):
+    why = agrees(EST_TEXTS, budget)
+    check("A: estimate: cmail and the mirror agree on %d texts at a budget of %s tokens" % (len(EST_TEXTS), budget),
+          why == "", why or "ok")
 
 # ---------- B. any input ----------
 NAMES = [b"Subject: plain value", b"From: x@y.z", b"Received: from somewhere",
@@ -673,6 +896,12 @@ for batch in range(BATCHES):
             if b:
                 why.append("fields: " + b)
                 break
+        # and what cmail makes of the fields it kept is what the mirror makes of them
+        texts = [x.decode("utf-8") for f in fouts for x in f if x]
+        if texts:
+            a = agrees(texts, 866.15)
+            if a:
+                why.append("estimate: " + a)
     if why:                                   # pin the message down, keep it
         for k, m in enumerate(msgs):
             r1, o1 = extract([m], cap)

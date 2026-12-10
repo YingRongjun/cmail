@@ -220,8 +220,11 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
 
 `state` 是 `{"subject": …, "from": …, "body": …, "attachments": …}`:字段内容与 OpenAI 协议
 所送的文本相同(解码、转 UTF-8、HTML 去标签、附件只列名字),合计限制在约 900 token——
-laya 的上下文是 1024 token,留给邮件的约 965 个;估算按分词器实测计价(CJK 字符、数字各约 1 个 token,
-西文每字节约 0.17–0.28 个,长链接每字符 0.5 个)。判定取
+laya 的上下文是 1024 token,留给邮件的约 965 个。估算取分词器实测值的上界:CJK 字符、数字、换行各 1 个 token,
+西文每字节约 0.28 个,地址和链接每个字符约 0.45 个(整体再加 2 个),很短的片段(字母数字组、符号组)至少 1 个。
+这套价格是在 148 封真实邮件和样本上逐行对账定下来的:最早的版本把带邮箱地址的行少算了(实际比估算多出三分之一),
+真实邮件里约四分之一被低估、近两成被 laya 从尾部截掉一截;现在同一批邮件上,估算都不低于实际计数。估算仍然偏低的邮件,
+日志里会有一行 `spam: API cut the state`。判定取
 `min(P(is_spam), 1 − P(own_notice))`:≥ 0.90 记为 spam,到了**过滤力度**(`spam_filter_level`)
 的阈值记为 junk,否则 clean;junk 和 spam 都进垃圾邮件文件夹,区别只在 `X-Spam-Flag` 头(YES / NO)。
 过滤力度在管理台“决策模型”页选,也可以直接写配置:`strict`(严格,0.3)、`balanced`(平衡,0.5,默认)、

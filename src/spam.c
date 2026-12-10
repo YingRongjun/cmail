@@ -515,12 +515,14 @@ static int jev_decision(const Config *cfg, const char *pbody, const char *raw,
     cJSON *own = probs ? cJSON_GetObjectItem(probs, "own_notice") : NULL;
     if (own && cJSON_IsNumber(own) && 1.0 - own->valuedouble < s)
         s = 1.0 - own->valuedouble;
-    /* laya reports here when the state was longer than its context */
+    /* laya reports here when the state was longer than its context: the
+     * mail was judged without its end, and the estimate of spamtext.c fell
+     * short for it */
     cJSON *usage = cJSON_GetObjectItem(root, "usage");
     cJSON *tr = usage ? cJSON_GetObjectItem(usage, "truncated") : NULL;
     if (tr && cJSON_IsTrue(tr)) {
         cJSON *dropped = cJSON_GetObjectItem(usage, "state_tokens_dropped");
-        log_msg(LOG_DEBUG, "spam: API cut the state, %d tokens dropped",
+        log_msg(LOG_INFO, "spam: API cut the state, %d tokens dropped",
                 dropped && cJSON_IsNumber(dropped) ? (int)dropped->valuedouble : -1);
     }
     cJSON_Delete(root);

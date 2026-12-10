@@ -48,8 +48,11 @@
 #define ST_STATE_FIXED     25   /* of which: the JSON keys and punctuation   */
 #define ST_JEV_FIELD_MAX   240   /* the subject and the from field (bytes)    */
 #define ST_JEV_ATT_MAX     300   /* the attachment line (bytes)               */
-#define ST_RUN_MIN          12   /* from this length on, an ASCII run without  */
-                                 /* a space is charged as the id or URL it is  */
+#define ST_ADDR_CHAR        45   /* an address or a link: a token for a digit  */
+#define ST_ADDR_FIXED      200   /* in it, this for any other character and    */
+                                 /* this much for the whole of it              */
+#define ST_RUN_MIN          12   /* from this length on, a run without a space */
+                                 /* that mixes letters and digits is an id     */
 /* the most bytes the body may take at that budget: Latin text, the kind
  * that costs the most tokens a byte */
 #define ST_JEV_BODY_BYTES (ST_STATE_TOKENS * 100 / 28 + 8)
@@ -234,6 +237,11 @@ static int is_digit(char c)
     return c >= '0' && c <= '9';
 }
 
+static int is_letter(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
 static int is_run_char(char c)
 {
     return c > 0x20 && c < 0x7f;            /* ASCII, and no space */
@@ -243,59 +251,119 @@ static int is_run_char(char c)
  * next to a digit each is a token of its own */
 #define ST_NUM_PUNCT " \n-:./,%+#()$"
 
-/* a link: about half a token a character */
-static int is_url(const char *s, size_t n)
+/* one character. The numbers are what the tokenizer laya-multilingual ships
+ * with was measured to charge, rounded up:
+ *   - a CJK character 0.38-0.86 (zh 0.66, ja 0.38, ko 0.63), a symbol or
+ *     punctuation of the same width (U+2000-U+2BFF: dashes, quotes, arrows,
+ *     stars) about 0.88, a digit 0.97 — digits form no words — cost one
+ *     token each, and so does every separator next to a digit;
+ *   - a line break one token, two when another one follows it (two cost 3,
+ *     five cost 9); the first space between two words is absorbed by the
+ *     word after it, each further one is a token, as is a tab after a tab
+ *     and a space at the end of a line;
+ *   - any other byte 0.28 (Latin prose takes 0.17-0.18, the other scripts at
+ *     most 0.78 of that); the byte a JSON string escape adds to a quote or
+ *     a backslash is counted too */
+static size_t char_cost100(const char *s, size_t n, size_t i)
 {
-    for (size_t i = 0; i + 3 <= n; i++)
-        if (!memcmp(s + i, "://", 3))
-            return 1;
-    return n >= 4 && !strncasecmp(s, "www.", 4);
+    unsigned char c = (unsigned char)s[i];
+    if (c >= 0x80) {
+        unsigned long cp;
+        int k = utf8_next(s + i, n - i, &cp);
+        return k == 3 && (is_cjk(cp) || (cp >= 0x2000 && cp <= 0x2BFF)) ? 100
+                                                                       : (size_t)k * 28;
+    }
+    if (is_digit(s[i]))
+        return 100;
+    if (strchr(ST_NUM_PUNCT, c) &&
+        ((i > 0 && is_digit(s[i - 1])) || (i + 1 < n && is_digit(s[i + 1]))))
+        return 100;
+    switch (c) {
+    case '\n':
+        return i + 1 < n && s[i + 1] == '\n' ? 200 : 100;
+    case '\r':
+        return 100;
+    case '\t':
+        return i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') ? 200 : 100;
+    case ' ':
+        return (i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t')) ||
+                       (i + 1 < n && s[i + 1] == '\n')
+                   ? 100 : 28;
+    case '"':
+    case '\\':
+        return 56;
+    }
+    return 28;
+}
+
+/* a run of ASCII characters without a space while it is being measured:
+ * what it holds so far — its length, its digits, what its characters cost
+ * one by one (sum), and how many groups of letters and digits or of signs
+ * it has — and what that makes it */
+typedef struct {
+    size_t r, digits, sum, groups;
+    int letter, at, link, prev;
+} Run;
+
+/* the next character of the run, at k */
+static void run_add(Run *u, const char *s, size_t n, size_t k)
+{
+    int alnum = is_digit(s[k]) || is_letter(s[k]);
+    u->digits += (size_t)is_digit(s[k]);
+    u->letter |= is_letter(s[k]);
+    u->at |= s[k] == '@';
+    u->sum += char_cost100(s, n, k);
+    u->groups += (size_t)(u->r == 0 || alnum != u->prev);
+    u->prev = alnum;
+    u->r++;
+    /* a link: a scheme, or "www." at the start */
+    u->link |= (u->r >= 3 && s[k] == '/' && s[k - 1] == '/' && s[k - 2] == ':') ||
+               (u->r == 4 && !strncasecmp(s + k - 3, "www.", 4));
+}
+
+/* what the run costs. The numbers are what the tokenizer laya-multilingual
+ * ships with was measured to charge, rounded up:
+ *   - an address, or a link: a digit one token, any other character 0.45,
+ *     and two tokens for the whole of it (an address takes 0.37-0.56 a
+ *     character, a link without digits 0.31-0.39, one with a number in it
+ *     more — a forwarded header line full of addresses costs half as much
+ *     again as prose);
+ *   - a run of ST_RUN_MIN or more characters that mixes letters and digits
+ *     and is neither — a tracking or order number, a key — a token a
+ *     character, the most a character can cost (measured 0.69-0.90);
+ *   - any other run its characters one by one (char_cost100), and at least
+ *     one token for every group of letters and digits and every group of
+ *     signs in it: "OK", ">" or "&nbsp;" between two spaces is one token,
+ *     "e.g." four; a sign right after a word costs nothing more, and so does
+ *     one long line of signs */
+static size_t run_cost100(const Run *u)
+{
+    if (u->at || u->link)
+        return u->digits * 100 + (u->r - u->digits) * ST_ADDR_CHAR + ST_ADDR_FIXED;
+    if (u->r >= ST_RUN_MIN && u->digits && u->letter)
+        return u->r * 100;
+    return u->sum > u->groups * 100 ? u->sum : u->groups * 100;
 }
 
 /* the next piece of s at i: *len its length, the return value its cost in
- * hundredths of a token. The numbers are what the tokenizer laya-multilingual
- * ships with was measured to charge, rounded up:
- *   - a CJK character 0.38-0.86 (zh 0.66, ja 0.38, ko 0.63), a symbol or
- *     punctuation of the same width (U+2000-U+2BFF: dashes, quotes, arrows,
- *     stars) about 0.88, a digit 0.97 — digits form no words — and so is
- *     every separator next to a digit: 1.0;
- *   - a run of ST_RUN_MIN or more ASCII characters without a space that
- *     mixes letters and digits is charged whole: a URL at 0.5 (measured
- *     0.44-0.50), anything else — a tracking or order number, a key — at
- *     1.0, the most a character can cost (measured 0.69-0.90);
- *   - any other byte 0.28 (Latin prose takes 0.17-0.18, the other scripts
- *     at most 0.78 of that); the byte a JSON string escape adds to a quote,
- *     a backslash or a line end is counted too */
+ * hundredths of a token — a run as run_cost100 says, a character outside a
+ * run (all its bytes) as char_cost100 */
 static size_t piece_cost100(const char *s, size_t n, size_t i, int *len)
 {
-    unsigned char c = (unsigned char)s[i];
-    *len = 1;
     if (is_run_char(s[i]) && (i == 0 || !is_run_char(s[i - 1]))) {
+        Run u = { 0, 0, 0, 0, 0, 0, 0, 0 };
         size_t j = i;
-        int digit = 0, letter = 0;
-        while (j < n && is_run_char(s[j])) {
-            digit |= is_digit(s[j]);
-            letter |= (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z');
-            j++;
-        }
-        if (j - i >= ST_RUN_MIN && digit && letter) {
-            *len = (int)(j - i);
-            return (j - i) * (is_url(s + i, j - i) ? 50 : 100);
-        }
+        while (j < n && is_run_char(s[j]))
+            run_add(&u, s, n, j++);
+        *len = (int)u.r;
+        return run_cost100(&u);
     }
-    if (c < 0x80) {
-        if (is_digit(s[i]))
-            return 100;
-        if (strchr(ST_NUM_PUNCT, c) &&
-            ((i > 0 && is_digit(s[i - 1])) || (i + 1 < n && is_digit(s[i + 1]))))
-            return 100;
-        return (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t')
-                   ? 56 : 28;
+    *len = 1;
+    if ((unsigned char)s[i] >= 0x80) {      /* one character, all its bytes */
+        unsigned long cp;
+        *len = utf8_next(s + i, n - i, &cp);
     }
-    unsigned long cp;
-    *len = utf8_next(s + i, n - i, &cp);
-    return *len == 3 && (is_cjk(cp) || (cp >= 0x2000 && cp <= 0x2BFF))
-               ? 100 : (size_t)*len * 28;
+    return char_cost100(s, n, i);
 }
 
 static size_t est100(const char *s, size_t n)
@@ -310,7 +378,8 @@ static size_t est100(const char *s, size_t n)
 }
 
 /* the longest prefix of s that costs at most budget100 hundredths of a
- * token, cut after a whole character */
+ * token, cut after a whole character; what is kept never costs more than
+ * est100() then says it does */
 static size_t fit_tokens(const char *s, size_t n, size_t budget100)
 {
     size_t i = 0, t = 0;
@@ -318,12 +387,22 @@ static size_t fit_tokens(const char *s, size_t n, size_t budget100)
         int k;
         size_t c = piece_cost100(s, n, i, &k);
         if (t + c > budget100) {
-            /* a long run that no longer fits whole: what fits of it */
-            if (k > 1)
-                while (i < n && is_run_char(s[i]) && t + c / (size_t)k <= budget100) {
-                    t += c / (size_t)k;
-                    i++;
-                }
+            /* a piece that does not fit whole. Of a run, the stump of it that
+             * does: from here on the stump is the end of the text — a few
+             * letters of a word are one token, the start of an address two
+             * more — so it grows only while it fits at that price, with its
+             * last character seeing nothing after it and the one before it
+             * seeing the new last one. Anything else is left out whole */
+            Run u = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            for (; i < n && is_run_char(s[i]); i++) {
+                Run v = u;
+                if (v.r)
+                    v.sum += char_cost100(s, n, i - 1) - char_cost100(s, i, i - 1);
+                run_add(&v, s, i + 1, i);
+                if (t + run_cost100(&v) > budget100)
+                    break;
+                u = v;
+            }
             break;
         }
         t += c;
@@ -331,6 +410,15 @@ static size_t fit_tokens(const char *s, size_t n, size_t budget100)
     }
     return i;
 }
+
+#ifdef SPAMTEXT_TEST
+/* the estimate itself, for the harness tests/test_spamtext.py builds */
+size_t spamtext_est100(const char *s, size_t n) { return est100(s, n); }
+size_t spamtext_fit(const char *s, size_t n, size_t budget100)
+{
+    return fit_tokens(s, n, budget100);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* charsets                                                            */
