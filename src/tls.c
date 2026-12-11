@@ -25,6 +25,30 @@ static void tls_log_error(const char *what)
     log_msg(LOG_ERROR, "tls: %s failed: %s", what, buf);
 }
 
+/* the peer went away while the handshake was under way: it closed the
+ * connection (after nothing at all, or in the middle of a record), sent
+ * its close_notify, or reset. Nothing is wrong at this end: the console's
+ * status table makes such a connection to every port each time a page is
+ * shown, and so does every scanner on the internet — an ERROR line for
+ * each of them drowned the real ones. Call it right after the failed
+ * SSL_accept, before anything else could touch errno */
+static int tls_peer_closed(SSL *s, int ret)
+{
+    int err = SSL_get_error(s, ret);
+    if (err == SSL_ERROR_ZERO_RETURN)
+        return 1;
+    if (err == SSL_ERROR_SYSCALL)      /* EOF before OpenSSL 3, a reset */
+        return errno == 0 || errno == EPIPE || errno == ECONNRESET;
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+    if (err == SSL_ERROR_SSL) {
+        unsigned long e = ERR_peek_error();
+        return ERR_GET_LIB(e) == ERR_LIB_SSL &&
+               ERR_GET_REASON(e) == SSL_R_UNEXPECTED_EOF_WHILE_READING;
+    }
+#endif
+    return 0;
+}
+
 /* load cert/key and prepare the server context; returns 1 when TLS is
  * usable, 0 when disabled or misconfigured (server keeps running plain) */
 int tls_global_init(const Config *cfg)
@@ -86,9 +110,16 @@ int tls_accept_conn(int fd)
         return -1;
     }
     SSL_set_fd(s, fd);
-    if (SSL_accept(s) <= 0) {
-        tls_log_error("SSL_accept");
-        ERR_clear_error();
+    int r = SSL_accept(s);
+    if (r <= 0) {
+        if (tls_peer_closed(s, r)) {
+            log_msg(LOG_INFO,
+                    "tls: peer closed the connection during the handshake");
+            ERR_clear_error();
+        } else {
+            tls_log_error("SSL_accept");
+            ERR_clear_error();
+        }
         SSL_free(s);
         return -1;
     }
