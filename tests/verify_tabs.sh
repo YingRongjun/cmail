@@ -19,8 +19,9 @@ P=$(ss -tlnp | grep ':18090' | grep -oP 'pid=\K[0-9]+' | head -1)
 [ -n "$P" ] && { kill "$P"; sleep 0.5; }
 
 rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
-# the protocol and the filter level at their defaults, whatever the live
-# config is on: the round trip below starts from openai / balanced
+# the protocol, the filter level and the junk delivery at their defaults,
+# whatever the live config is on: the round trip below starts from
+# openai / balanced / folder
 python3 -c "
 import json
 cfg = json.load(open('$HOME/cmail/config.json'))
@@ -29,6 +30,7 @@ cfg['greylist'] = 1; cfg['spam_filter'] = 1
 cfg['spam_api_url'] = 'http://127.0.0.1:18081/v1/chat/completions'
 cfg['spam_api_key'] = 'testkey'; cfg['spam_api_model'] = 'laya'
 cfg['spam_api_protocol'] = 'openai'; cfg['spam_filter_level'] = 'balanced'
+cfg['spam_junk_delivery'] = 'folder'
 cfg['spam_api_timeout'] = 5
 json.dump(cfg, open('config.json','w'))"
 CRED=$("$HOME/cmail/cmailctl" -c config.json webadmin 2>/dev/null)
@@ -83,7 +85,8 @@ FIELDS = ["hostname", "domain", "listen_addr", "data_dir", "users_file",
           "max_mail_size", "tls_cert", "tls_key", "greylist",
           "auth_fail_max", "auth_fail_window", "max_conn_per_ip",
           "max_conns_total", "web_session_ttl", "spam_filter",
-          "spam_api_protocol", "spam_filter_level", "spam_api_url", "spam_api_key",
+          "spam_api_protocol", "spam_filter_level", "spam_junk_delivery",
+          "spam_api_url", "spam_api_key",
           "spam_api_model", "spam_api_timeout"]
 form = {"_csrf": tok, "tab": "model"}
 
@@ -122,6 +125,7 @@ bad = []
 for k, want in [("greylist", 1), ("spam_filter", 1),
                 ("spam_api_protocol", "openai"),
                 ("spam_filter_level", "balanced"),
+                ("spam_junk_delivery", "folder"),
                 ("spam_api_key", "testkey"), ("spam_api_timeout", 5)]:
     if after.get(k) != want:
         bad.append("%s=%r want %r" % (k, after.get(k), want))
@@ -185,6 +189,40 @@ after = json.load(open(os.path.join(WDIR, "config.json")))
 forged = "err=" in (loc or "") and after.get("spam_filter_level") == "lenient"
 print("forged filter level refused:", "PASS" if forged else "FAIL " + repr(loc))
 assert forged, loc
+
+# where junk goes (spam_junk_delivery): two options, the stored one
+# selected, the other saved when picked and back again, a forged name
+# refused — and the help text says what a POP3 client cannot see
+def delivery_selected(page):
+    sel = re.search(r'<select\s[^>]*\bname="spam_junk_delivery"[^>]*>(.*?)</select>', page, re.S)
+    if not sel:
+        return None, 0
+    opt = re.search(r'value="([^"]+)" selected', sel.group(1))
+    return (opt.group(1) if opt else None), len(re.findall(r"<option", sel.group(1)))
+form["spam_filter_level"] = "lenient"          # the stored value: the forged name above was refused
+st, b, l = req("GET", "/config")
+shown, n = delivery_selected(b)
+print("junk delivery select: options %d, shown %r" % (n, shown))
+assert n == 2 and shown == "folder", (n, shown)
+popnote = "POP3 没有文件夹" in b and "垃圾邮件放哪" in b and "X-Spam-Flag" in b
+print("help text says what a POP3 client cannot see:", "PASS" if popnote else "FAIL")
+assert popnote
+for name in ("inbox", "folder"):
+    form["spam_junk_delivery"] = name
+    st, b, loc = req("POST", "/config/save", form)
+    after = json.load(open(os.path.join(WDIR, "config.json")))
+    st, b, l = req("GET", "/config")
+    shown, n = delivery_selected(b)
+    ok = "err=" not in (loc or "") and after.get("spam_junk_delivery") == name and shown == name
+    print("junk delivery %s saved and shown:" % name, "PASS" if ok else "FAIL")
+    assert ok, (after.get("spam_junk_delivery"), shown, loc)
+form["spam_junk_delivery"] = "nonsense"
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+forged = "err=" in (loc or "") and after.get("spam_junk_delivery") == "folder"
+print("forged junk delivery refused:", "PASS" if forged else "FAIL " + repr(loc))
+assert forged, loc
+form["spam_junk_delivery"] = "folder"          # what the forged attempt above never posted
 print("TAB RESTRUCTURE VERIFIED")
 PYINNER
 echo "verification complete"

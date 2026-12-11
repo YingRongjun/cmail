@@ -33,7 +33,7 @@
 | SMTP AUTH | LOGIN/PLAIN(仅 TLS 连接提供);登录名兼容 `user@本域`(自动剥离本域后缀);与 IMAP/POP3/管理台共用认证失败限速 |
 | 出站直投 relay | 认证会话可发外域:MX 解析(自实现 UDP DNS)→ 25 端口投递 → 机会式 STARTTLS;磁盘队列 + 指数退避重试(5 分钟起步,48 小时放弃)→ 永久失败自动退信;出站邮件 **DKIM 签名**(rsa-sha256 relaxed/relaxed) |
 | 灰名单 | 入站 MX 邮件严格三元组(来源 /24 + 发件人 + 收件人):未知三元组 450,正规 MTA 重试自动转正白名单;`cmailctl greylist [list\|clear\|allow]` 管理;可整体关闭 |
-| 决策模型外挂 | DATA 接收后调用决策模型 API 做内容级分类,协议二选一(`spam_api_protocol`,见[决策模型协议](#决策模型协议)):**OpenAI 兼容**——送给模型的是**解码后的文本**(主题与正文转 UTF-8、HTML 去标签;附件只列出文件名,不送内容;上限 16 KiB),响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;**Jev 兼容**(TypeSafe Jev、laya)——邮件按字段组成 state,提示词是内置的两个问题,回答是概率。junk/spam → 垃圾邮件文件夹 + `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
+| 决策模型外挂 | DATA 接收后调用决策模型 API 做内容级分类,协议二选一(`spam_api_protocol`,见[决策模型协议](#决策模型协议)):**OpenAI 兼容**——送给模型的是**解码后的文本**(主题与正文转 UTF-8、HTML 去标签;附件只列出文件名,不送内容;上限 16 KiB),响应需携带 `{"decision":"clean\|junk\|spam","score":0-1}`;**Jev 兼容**(TypeSafe Jev、laya)——邮件按字段组成 state,提示词是内置的两个问题,回答是概率。junk/spam → 垃圾邮件文件夹(POP3 客户端看不到它:可设 `spam_junk_delivery` 留在收件箱)+ `X-Spam-Flag`/`X-Spam-Score` 头(**永不拒收**);任何失败/超时 fail-open 投收件箱;仅 MX 入站信调用 |
 | 软删除留痕 | 客户端删除(EXPUNGE/POP3 DELE)**不物理删除**,消息移入 `<用户根>/.retention/<文件夹>/` 保留(带删除时间戳与标志),并写审计日志;服务器自身实现 `UID EXPUNGE`(RFC 4315) |
 | TLS 证书自动化 | 管理台修改域名/主机名保存时**自动重签自签名证书**(CN=主机名,SAN 覆盖域名),旧证书保留 `.bak-<时间戳>` 留痕 |
 | 邮箱配额 | `mailbox_quota` 支持 `5G`/`512M`/`500K`/字节 等写法(config.json 保留原样,webui 人可读显示):SMTP 投递超配额 → 452 Mailbox full(发件方稍后重试);IMAP APPEND 超配额 → NO Mailbox is full;读取/删除不受影响;RCPT 阶段即拒绝(发件方立刻知道满箱) |
@@ -183,6 +183,7 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "spam_filter":     0,
     "spam_api_protocol": "openai",               // openai | jev,见“决策模型协议”
     "spam_filter_level": "balanced",             // strict 0.3 | balanced 0.5 | lenient 0.7(jev 协议的可疑阈值)
+    "spam_junk_delivery": "folder",              // folder = 进垃圾邮件文件夹 | inbox = 留在收件箱,只加 X-Spam 头(POP3 用户选它)
     "spam_api_url":    "",                       // OpenAI 兼容端点;jev 为 http://127.0.0.1:8000/v1/systemone
     "spam_api_key":    "",
     "spam_api_model":  "",                       // jev 协议下留空 = 由服务端选择
@@ -231,10 +232,18 @@ laya 的上下文是 1024 token,留给邮件的约 965 个。估算取分词器�
 真实邮件里约四分之一被低估、近两成被 laya 从尾部截掉一截;现在同一批邮件上,估算都不低于实际计数。估算仍然偏低的邮件,
 日志里会有一行 `spam: API cut the state`。判定取
 `min(P(is_spam), 1 − P(own_notice))`:≥ 0.90 记为 spam,到了**过滤力度**(`spam_filter_level`)
-的阈值记为 junk,否则 clean;junk 和 spam 都进垃圾邮件文件夹,区别只在 `X-Spam-Flag` 头(YES / NO)。
+的阈值记为 junk,否则 clean;junk 和 spam 的去向相同,区别只在 `X-Spam-Flag` 头(YES / NO)。
 过滤力度在管理台“决策模型”页选,也可以直接写配置:`strict`(严格,0.3)、`balanced`(平衡,0.5,默认)、
 `lenient`(宽松,0.7),其它值按 `balanced` 处理;它只用于 Jev 协议——OpenAI 兼容协议下
 clean / junk / spam 是模型回答的,没有阈值。
+
+**垃圾邮件放哪**(`spam_junk_delivery`,两种协议通用):`folder`(默认)——可疑和垃圾邮件进「垃圾邮件」文件夹;
+`inbox`——留在收件箱,带上 `X-Spam-Flag` / `X-Spam-Score` 头(只要模型给出了判定就带,正常邮件也带:垃圾邮件 YES,
+可疑和正常都是 NO,得分到了过滤力度的阈值即可疑)。**POP3 没有文件夹**:cmail 的 POP3 只收
+收件箱里的邮件,用 POP3 收信的客户端看不到「垃圾邮件」文件夹,被判为可疑或垃圾的邮件就像没收到一样(日志里是
+`delivered … [junk]`)。这样的部署请设为 `inbox`(管理台“决策模型”页的下拉框),邮件照常收到(日志
+`delivered … [junk, kept in INBOX]`);客户端按 `X-Spam-Flag: YES` 过滤能拦下垃圾邮件,要连可疑邮件也分开
+只能按得分设规则;其它值、不写这一项,都按 `folder` 处理。
 服务端答 429 / 503 / 529 时在 `spam_api_timeout` 内重试;其余状态码、无法使用的应答和超时
 一律 fail-open。
 

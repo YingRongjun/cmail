@@ -35,6 +35,11 @@
  *   "spam_filter_level": "balanced",  how readily the jev protocol files a
  *                                     mail as junk: "strict" (0.30),
  *                                     "balanced" (0.50) or "lenient" (0.70)
+ *   "spam_junk_delivery": "folder",   where junk and spam go, under either
+ *                                     protocol: the "垃圾邮件" mailbox
+ *                                     ("folder") or the INBOX, the X-Spam
+ *                                     headers only ("inbox" — for POP3
+ *                                     clients, which see no folders)
  *   "spam_api_url":    "",            e.g. http://127.0.0.1:8000/v1/chat/completions
  *                                     or http://127.0.0.1:8000/v1/systemone
  *   "spam_api_key":    "",            bearer token, if the API needs one;
@@ -94,6 +99,8 @@ void config_defaults(Config *cfg)
              SPAM_PROTO_OPENAI);
     snprintf(cfg->spam_filter_level, sizeof cfg->spam_filter_level,
              SPAM_LEVEL_BALANCED);
+    snprintf(cfg->spam_junk_delivery, sizeof cfg->spam_junk_delivery,
+             SPAM_JUNK_FOLDER);
     cfg->spam_api_url[0]    = 0;
     cfg->spam_api_key[0]    = 0;
     snprintf(cfg->spam_api_model, sizeof cfg->spam_api_model, "laya");
@@ -219,6 +226,13 @@ int config_load(const char *path, Config *cfg)
         strcmp(cfg->spam_filter_level, SPAM_LEVEL_LENIENT))
         snprintf(cfg->spam_filter_level, sizeof cfg->spam_filter_level,
                  SPAM_LEVEL_BALANCED);
+    /* and only "inbox" keeps junk out of the Junk mailbox: anything else,
+     * the key left out included, is the default */
+    cfg_str(cfg->spam_junk_delivery, sizeof cfg->spam_junk_delivery, root,
+            "spam_junk_delivery");
+    if (strcmp(cfg->spam_junk_delivery, SPAM_JUNK_INBOX))
+        snprintf(cfg->spam_junk_delivery, sizeof cfg->spam_junk_delivery,
+                 SPAM_JUNK_FOLDER);
     cfg_str(cfg->spam_api_url,   sizeof cfg->spam_api_url,   root, "spam_api_url");
     cfg_str(cfg->spam_api_key,   sizeof cfg->spam_api_key,   root, "spam_api_key");
     cfg_str(cfg->spam_api_model, sizeof cfg->spam_api_model, root, "spam_api_model");
@@ -322,6 +336,7 @@ int config_write(const char *path, const Config *cfg)
     cJSON_AddNumberToObject(root, "spam_filter",      (double)cfg->spam_filter);
     cJSON_AddStringToObject(root, "spam_api_protocol", cfg->spam_api_protocol);
     cJSON_AddStringToObject(root, "spam_filter_level", cfg->spam_filter_level);
+    cJSON_AddStringToObject(root, "spam_junk_delivery", cfg->spam_junk_delivery);
     cJSON_AddStringToObject(root, "spam_api_url",   cfg->spam_api_url);
     cJSON_AddStringToObject(root, "spam_api_key",   cfg->spam_api_key);
     cJSON_AddStringToObject(root, "spam_api_model", cfg->spam_api_model);

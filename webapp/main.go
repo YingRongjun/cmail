@@ -104,10 +104,14 @@ type Config struct {
 	// strict (0.30) / balanced (0.50) / lenient (0.70): the score from which
 	// the jev protocol files a mail as junk
 	SpamFilterLevel string `json:"spam_filter_level"`
-	SpamApiUrl      string `json:"spam_api_url"`
-	SpamApiKey      string `json:"spam_api_key"`
-	SpamApiModel    string `json:"spam_api_model"`
-	SpamApiTimeout  int    `json:"spam_api_timeout"`
+	// folder (the Junk mailbox) / inbox: where junk and spam are delivered,
+	// both protocols. POP3 has no folders: a client on it is served the
+	// INBOX alone and never sees the Junk mailbox
+	SpamJunkDelivery string `json:"spam_junk_delivery"`
+	SpamApiUrl       string `json:"spam_api_url"`
+	SpamApiKey       string `json:"spam_api_key"`
+	SpamApiModel     string `json:"spam_api_model"`
+	SpamApiTimeout   int    `json:"spam_api_timeout"`
 	// 邮箱服务器公网 IP — DNS guide prefill only
 	ServerIp string `json:"server_ip"`
 }
@@ -118,35 +122,36 @@ func defaultConfig() Config {
 		host = "cmail"
 	}
 	return Config{
-		Hostname:        host,
-		Domain:          "cmail.local",
-		DataDir:         "./data",
-		UsersFile:       "./data/users.txt",
-		ListenAddr:      "0.0.0.0",
-		SMTPPort:        0, // plaintext ports are forbidden
-		POP3Port:        0,
-		IMAPPort:        0,
-		MaxMailSize:     "10485760",
-		Verbose:         1,
-		TLSCert:         "./certs/server.crt",
-		TLSKey:          "./certs/server.key",
-		SMTPSPort:       465,
-		POP3SPort:       995,
-		IMAPSPort:       993,
-		AuthFailMax:     10,
-		AuthFailWindow:  600,
-		WebSessionTTL:   8 * 3600,
-		MaxConnPerIP:    8,
-		MaxConnsTotal:   256,
-		DkimSelector:    "mail",
-		DkimKey:         "./certs/dkim.key",
-		Greylist:        0, // opt-in (G-4)
-		SpamFilter:      0, // opt-in (G-4)
-		SpamApiProtocol: "openai",
-		SpamFilterLevel: "balanced",
-		SpamApiModel:    "laya",
-		SpamApiTimeout:  20,
-		ServerIp:        "",
+		Hostname:         host,
+		Domain:           "cmail.local",
+		DataDir:          "./data",
+		UsersFile:        "./data/users.txt",
+		ListenAddr:       "0.0.0.0",
+		SMTPPort:         0, // plaintext ports are forbidden
+		POP3Port:         0,
+		IMAPPort:         0,
+		MaxMailSize:      "10485760",
+		Verbose:          1,
+		TLSCert:          "./certs/server.crt",
+		TLSKey:           "./certs/server.key",
+		SMTPSPort:        465,
+		POP3SPort:        995,
+		IMAPSPort:        993,
+		AuthFailMax:      10,
+		AuthFailWindow:   600,
+		WebSessionTTL:    8 * 3600,
+		MaxConnPerIP:     8,
+		MaxConnsTotal:    256,
+		DkimSelector:     "mail",
+		DkimKey:          "./certs/dkim.key",
+		Greylist:         0, // opt-in (G-4)
+		SpamFilter:       0, // opt-in (G-4)
+		SpamApiProtocol:  "openai",
+		SpamFilterLevel:  "balanced",
+		SpamJunkDelivery: "folder",
+		SpamApiModel:     "laya",
+		SpamApiTimeout:   20,
+		ServerIp:         "",
 	}
 }
 
@@ -349,6 +354,10 @@ func validateConfig(cfg Config) []string {
 	if cfg.SpamFilterLevel != "" && cfg.SpamFilterLevel != "strict" &&
 	   cfg.SpamFilterLevel != "balanced" && cfg.SpamFilterLevel != "lenient" {
 		probs = append(probs, "spam_filter_level 只能是 strict、balanced 或 lenient")
+	}
+	if cfg.SpamJunkDelivery != "" && cfg.SpamJunkDelivery != "folder" &&
+		cfg.SpamJunkDelivery != "inbox" {
+		probs = append(probs, "spam_junk_delivery 只能是 folder 或 inbox")
 	}
 	if cfg.SpamFilter == 1 && cfg.SpamApiUrl != "" &&
 	   !strings.HasPrefix(cfg.SpamApiUrl, "http://") &&
@@ -1050,6 +1059,10 @@ func applyConfigForm(cfg *Config, r *http.Request, errs *[]string) {
 	setStr("spam_filter_level", &cfg.SpamFilterLevel)
 	if cfg.SpamFilterLevel == "" {
 		cfg.SpamFilterLevel = "balanced"
+	}
+	setStr("spam_junk_delivery", &cfg.SpamJunkDelivery)
+	if cfg.SpamJunkDelivery == "" {
+		cfg.SpamJunkDelivery = "folder"
 	}
 	setStr("spam_api_url", &cfg.SpamApiUrl)
 	setStr("spam_api_key", &cfg.SpamApiKey)

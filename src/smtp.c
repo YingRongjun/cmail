@@ -395,8 +395,9 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
 
             /* external spam classifier (review: decision-model hook) —
              * MX-inbound mail only, once per message, fail-open to INBOX.
-             * decision: 0 clean → INBOX · 1 junk / 2 spam → Junk folder
-             * (delivered, never rejected) */
+             * decision: 0 clean → INBOX · 1 junk / 2 spam → Junk folder,
+             * or the INBOX by spam_junk_delivery (delivered, never
+             * rejected) */
             log_msg(LOG_DEBUG,
                     "smtp: spam hook entry (authed=%d filter=%d "
                     "url='%.80s' nrcpt=%d next=%d)",
@@ -414,6 +415,11 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
             }
             const char *spam_flag = spam_dec == 2 ? "YES" : "NO";
             const char *junkfolder = SPAM_FOLDER;
+            /* junk and spam go to the Junk mailbox — or stay in the INBOX
+             * for clients that cannot look into it (POP3 has no folders),
+             * the X-Spam headers being the only mark */
+            int junk_in_inbox = !strcmp(cfg->spam_junk_delivery,
+                                        SPAM_JUNK_INBOX);
 
             int ok = 1;
             int quota_fail = 0;
@@ -439,8 +445,8 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                 buf_append(&fin, msg.d, msg.len);
 
                 char md[1100];
-                const char *folder = (spam_dec == 1 || spam_dec == 2)
-                                     ? junkfolder : "";
+                const char *folder = (spam_dec == 1 || spam_dec == 2) &&
+                                     !junk_in_inbox ? junkfolder : "";
                 int drc = -1;
                 if (maildir_folder_path(cfg, rcpts[i], folder, md,
                                         sizeof md) == 0)
@@ -456,7 +462,9 @@ void smtp_serve(int fd, const Config *cfg, int implicit_tls)
                 if (ok)
                     log_msg(LOG_INFO, "smtp: delivered id=%s to %s%s (%zu bytes)",
                             qid, rcpts[i],
-                            spam_dec == 1 || spam_dec == 2 ? " [junk]" : "",
+                            spam_dec != 1 && spam_dec != 2 ? ""
+                            : junk_in_inbox ? " [junk, kept in INBOX]"
+                                            : " [junk]",
                             msg.len);
             }
             /* external recipients: enqueue for direct-to-MX delivery */

@@ -14,6 +14,10 @@
 # (spam_filter_level): the score from which a mail is filed as junk.
 # Cases AI-AL leave the API key empty: the Jev-compatible protocol sends
 # its default key, the OpenAI-compatible one no Authorization at all.
+# Cases AM-AP set spam_junk_delivery: where junk and spam go. POP3 has no
+# folders and is served the INBOX alone, so a client on it never sees the
+# Junk mailbox (the mail filed in AL is not listed over POP3); "inbox"
+# keeps the classified mail in the INBOX, the X-Spam headers the only mark.
 #
 # check() convention: check <name> <actual> <expected> <detail>
 # Every case measures its own delivery delta against a per-case baseline.
@@ -58,9 +62,10 @@ wait_1465_free() { for i in 1 2 3 4 5 6 7 8 9 10; do \
     ss -tln | grep -q ':1465 ' || return 0; sleep 0.3; done; return 1; }
 
 # instance: greylist off (independent coverage), spam filter ON → mock.
-# The protocol and the filter level are pinned to their defaults: the live
-# config may be on the Jev-compatible protocol, and cases A-O are the
-# OpenAI-compatible one (the Jev cases P-AD set the protocol themselves)
+# The protocol, the filter level and the junk delivery are pinned to their
+# defaults: the live config may be on the Jev-compatible protocol or keep
+# junk in the INBOX, and cases A-O are the OpenAI-compatible one with the
+# mail filed in the Junk mailbox (the Jev cases P-AD and AM-AP set both)
 python3 -c "
 import json
 cfg = json.load(open('$HOME/cmail/config.json'))
@@ -72,6 +77,7 @@ cfg.update({'smtp_port':0,'pop3_port':0,'imap_port':0,
             'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions',
             'spam_api_key':'testkey123','spam_api_model':'mock-model',
             'spam_api_protocol':'openai','spam_filter_level':'balanced',
+            'spam_junk_delivery':'folder',
             'spam_api_timeout':5,'verbose':0})
 json.dump(cfg, open('config.json','w'))"
 (cd "$TESTS_DIR" && go build -o /tmp/spam_mock spam_mock_api.go) || exit 1
@@ -123,6 +129,8 @@ PYINNER
 inbox_count()    { ls "$W/data/users/alice/new/" 2>/dev/null | wc -l; }
 junk_count()     { ls "$W/data/users/alice/.垃圾邮件/new/" 2>/dev/null | wc -l; }
 JUNKDIR="$W/data/users/alice/.垃圾邮件/new"
+# the mail send_mail labelled this way, where it lies in the INBOX
+inbox_file()     { grep -alF "Subject: case $1" "$W/data/users/alice/new/"* 2>/dev/null | head -1; }
 
 # ---- case A: mock says spam → Junk mailbox with X-Spam-Flag ----
 start_mock spam
@@ -142,6 +150,11 @@ send_mail B
 sleep 0.5
 N=$(( $(inbox_count) - B_IN_BEFORE ))
 check "B: clean decision delivered to INBOX" "$N" "1" "inbox delta=$N"
+# every classified mail is marked, a clean one too: NO with its score. So
+# in the INBOX (cases AM-AP) junk and clean differ by the score alone
+F=$(inbox_file B)
+check "B: a classified clean mail is marked too (X-Spam-Flag NO, X-Spam-Score 0.05)" \
+      "$(grep -ac -e 'X-Spam-Flag: NO' -e 'X-Spam-Score: 0.05' "$F")" "2" "$F"
 stop_mock
 
 # ---- case C: garbage content → parse failure → fail open INBOX ----
@@ -151,6 +164,8 @@ send_mail C
 sleep 0.5
 N=$(( $(inbox_count) - C_IN_BEFORE ))
 check "C: garbage API output fails open to INBOX" "$N" "1" "inbox delta=$N"
+F=$(inbox_file C)
+check "C: an unclassified mail carries no X-Spam header" "$(grep -ac 'X-Spam' "$F")" "0" "$F"
 stop_mock
 
 # ---- case D: slow API (6s) > timeout (5s) → fail open INBOX ----
@@ -822,11 +837,97 @@ send_mail AL
 sleep 0.5
 N=$(( $(junk_count) - AL_JUNK_BEFORE ))
 check "AL: OpenAI, key set: it goes as the bearer → classified → 垃圾邮件 folder" "$N" "1" "junk delta=$N"
+# POP3 has no folders: the mail that failed open into the INBOX (AK) is
+# listed, the one in the Junk mailbox (AL) is not — what spam_junk_delivery
+# is for
+pop3_subjects() {
+python3 - <<'PYINNER'
+import poplib, ssl, sys, traceback
+ctx = ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
+try:
+    p = poplib.POP3_SSL("127.0.0.1", 1995, context=ctx, timeout=10)
+    p.user("alice"); p.pass_("alicepw1")
+    n, _ = p.stat()
+    for i in range(1, n + 1):
+        for l in p.top(i, 0)[1]:
+            if l.lower().startswith(b"subject:"):
+                print(l.decode("utf-8", "replace").strip()); break
+    p.quit()
+except Exception:
+    traceback.print_exc()
+    sys.exit(1)
+PYINNER
+}
+check "AL: POP3 lists the mail that failed open into the INBOX (AK)" "$(pop3_subjects | grep -c 'case AK')" "1"
+check "AL: POP3 has no folders: the mail in the 垃圾邮件 folder (AL) is not listed" "$(pop3_subjects | grep -c 'case AL')" "0"
+stop_mock
+
+# ---- AM-AP: where junk and spam go (spam_junk_delivery). "inbox" keeps a
+#      classified mail in the INBOX, the X-Spam headers the only mark as in
+#      the Junk mailbox, and POP3 lists it; anything else, the key left out
+#      included, means the Junk mailbox ----
+restart_jev "{'spam_junk_delivery':'inbox'}" d17.log
+AM_IN_BEFORE=$(inbox_count); AM_JUNK_BEFORE=$(junk_count)
+start_mock spam -key 123456
+send_mail AM
+sleep 0.5
+check "AM: OpenAI, inbox: a spam verdict stays in the INBOX" "$(inbox_count) $(junk_count)" \
+      "$((AM_IN_BEFORE + 1)) $AM_JUNK_BEFORE" "inbox=$(inbox_count) junk=$(junk_count)"
+F=$(inbox_file AM)
+check "AM: marked as in the Junk mailbox (X-Spam-Flag YES, X-Spam-Score 0.97)" \
+      "$(grep -ac -e 'X-Spam-Flag: YES' -e 'X-Spam-Score: 0.97' "$F")" "2" "$F"
+check "AM: the log says where it went" "$(grep -ac 'delivered id=.* \[junk, kept in INBOX\]' d17.log)" "1"
+check "AM: POP3 lists it" "$(pop3_subjects | grep -c 'case AM')" "1"
+stop_mock
+restart_jev "{'spam_junk_delivery':'inbox','spam_api_protocol':'jev',
+              'spam_filter_level':'balanced','spam_api_key':'',
+              'spam_api_url':'http://127.0.0.1:18081/v1/systemone'}" d18.log
+AN_IN_BEFORE=$(inbox_count)
+start_mock clean -score 0.80
+send_mail AN1
+sleep 0.4
+check "AN: Jev, inbox: a junk verdict (0.80) stays in the INBOX" "$(inbox_count) $(junk_count)" \
+      "$((AN_IN_BEFORE + 1)) $AM_JUNK_BEFORE" "inbox=$(inbox_count) junk=$(junk_count)"
+F=$(inbox_file AN1)
+check "AN: marked X-Spam-Flag NO, X-Spam-Score 0.80" \
+      "$(grep -ac -e 'X-Spam-Flag: NO' -e 'X-Spam-Score: 0.80' "$F")" "2" "$F"
+stop_mock
+start_mock clean -score 0.10
+send_mail AN2
+sleep 0.4
+F=$(inbox_file AN2)
+check "AN: a clean verdict carries X-Spam-Flag NO with its low score, as in case B" \
+      "$(grep -ac -e 'X-Spam-Flag: NO' -e 'X-Spam-Score: 0.10' "$F")" "2" "$F"
+stop_mock
+check "AN: POP3 lists both" "$(pop3_subjects | grep -c -e 'case AN1' -e 'case AN2')" "2"
+restart_jev "{'spam_api_protocol':'openai',
+              'spam_api_url':'http://127.0.0.1:18081/v1/chat/completions',
+              'spam_api_key':'testkey123','spam_junk_delivery':'nonsense'}" d19.log
+start_mock spam
+AO_JUNK_BEFORE=$(junk_count); AO_IN_BEFORE=$(inbox_count)
+send_mail AO
+sleep 0.5
+check "AO: an unknown name means the Junk mailbox" "$(junk_count) $(inbox_count)" \
+      "$((AO_JUNK_BEFORE + 1)) $AO_IN_BEFORE" "junk=$(junk_count) inbox=$(inbox_count)"
+stop_mock
+python3 -c "
+import json
+cfg = json.load(open('config.json'))
+del cfg['spam_junk_delivery']
+json.dump(cfg, open('config.json','w'))"
+restart_jev "{}" d20.log
+start_mock spam
+AP_JUNK_BEFORE=$(junk_count); AP_IN_BEFORE=$(inbox_count)
+send_mail AP
+sleep 0.5
+check "AP: the key left out of config.json means the Junk mailbox too" "$(junk_count) $(inbox_count)" \
+      "$((AP_JUNK_BEFORE + 1)) $AP_IN_BEFORE" "junk=$(junk_count) inbox=$(inbox_count)"
+check "AP: the log says [junk] only" "$(grep -ac 'delivered id=.* \[junk\]' d20.log)" "1"
 stop_mock
 
 # ---- log evidence ----
 echo "---- daemon log (spam decisions, timeouts):"
-grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log d7.log d8.log d9.log d10.log d11.log d12.log d13.log d14.log d15.log d16.log 2>/dev/null | tail -8
+grep -haE "spam filter decision|failing open|timed out|greylist" d.log d2.log d3.log d4.log d5.log d6.log d7.log d8.log d9.log d10.log d11.log d12.log d13.log d14.log d15.log d16.log d17.log d18.log d19.log d20.log 2>/dev/null | tail -8
 
 kill "$(cat daemon.pid)" 2>/dev/null || true
 cd / || exit 0

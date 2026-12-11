@@ -29,6 +29,7 @@
     "spam_filter":   0,
     "spam_api_protocol": "openai",
     "spam_filter_level": "balanced",
+    "spam_junk_delivery": "folder",
     "spam_api_url":  "",
     "spam_api_key":  "",
     "spam_api_model": "",

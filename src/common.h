@@ -88,7 +88,8 @@ typedef struct {
     int  greylist;
     /* external spam-classification API (decision model); an empty url
      * disables the filter — mail is always delivered, the API can only
-     * route it to the Junk mailbox, never reject it */
+     * route it to the Junk mailbox or mark it in the INBOX
+     * (spam_junk_delivery), never reject it */
     int  spam_filter;
     /* wire protocol of that API: SPAM_PROTO_OPENAI or SPAM_PROTO_JEV */
     char spam_api_protocol[16];
@@ -96,6 +97,9 @@ typedef struct {
      * OpenAI-compatible one is told by the model): SPAM_LEVEL_STRICT,
      * SPAM_LEVEL_BALANCED or SPAM_LEVEL_LENIENT */
     char spam_filter_level[16];
+    /* where junk and spam are delivered, under either protocol:
+     * SPAM_JUNK_FOLDER or SPAM_JUNK_INBOX */
+    char spam_junk_delivery[16];
     char spam_api_url[512];
     char spam_api_key[256];
     char spam_api_model[128];
@@ -385,6 +389,12 @@ void greylist_list(const Config *cfg, char **out); /* malloc'd listing */
 #define SPAM_LEVEL_STRICT   "strict"    /* 0.30: more caught, more misfiled */
 #define SPAM_LEVEL_BALANCED "balanced"  /* 0.50                             */
 #define SPAM_LEVEL_LENIENT  "lenient"   /* 0.70: less misfiled, more missed */
+/* where a mail the classifier calls junk or spam is delivered, under either
+ * protocol: SPAM_JUNK_FOLDER (the Junk mailbox) or SPAM_JUNK_INBOX (the
+ * INBOX, the X-Spam headers being the only mark). POP3 has no folders: a
+ * client on it is served the INBOX alone and never sees the Junk mailbox */
+#define SPAM_JUNK_FOLDER "folder"
+#define SPAM_JUNK_INBOX  "inbox"
 /* built-in spam_api_timeout in seconds — also what a zero or negative
  * setting is raised to: without a timeout a hung API would wedge the
  * connection child forever */

@@ -94,6 +94,7 @@ checks = {
                    and 'name="spam_filter" id="spamFilterVal" value="1"' in b,
     "协议下拉": 'id="spamApiProtocol"' in b and 'value="jev"' in b and "/v1/systemone" in b,
     "密钥留空的占位": 'id="spamApiKey"' in b and '留空 = 默认密钥 123456' in b and "LAYA_API_KEY" in b,
+    "垃圾邮件放哪": 'name="spam_junk_delivery"' in b and 'value="inbox"' in b and "POP3 没有文件夹" in b,
     "复制按钮": b.count("copybtn") >= 8,
     "OpenAI 备注": "OpenAI" in b,
     "灰名单开关": 'name="greylist"' in b,
