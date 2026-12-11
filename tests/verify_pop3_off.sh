@@ -19,6 +19,8 @@ passed=0; failed=0
 check()    { if [ "$2" = "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
              else failed=$((failed+1)); echo "  FAIL  $1  (got: ${2:-} want: ${3:-} ${4:-})"; fi; }
 wait_port() { for i in $(seq 30); do ss -tln | grep -q ":$1 " && return 0; sleep 0.2; done; return 1; }
+# the TCP ports something listens on, one a line
+ports_now() { ss -ltnH | awk '{print $4}' | grep -oE '[0-9]+$' | sort -u; }
 
 rm -rf "$W"; mkdir -p "$W/certs" || exit 1
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
@@ -45,15 +47,18 @@ cat > config.json <<JSON
     "verbose": 0
 }
 JSON
+BEFORE=$(ports_now)
 "$CMAIL/cmailctl" -c config.json adduser alice alicepw1 > /dev/null || exit 1
 nohup "$CMAIL/cmaild" -c config.json > d.log 2>&1 < /dev/null &
 echo $! > daemon.pid
 wait_port "$S" || { echo "daemon never listening on $S"; tail -3 d.log; exit 1; }
 sleep 0.5
 
-# the listeners this daemon holds: SMTPS and IMAPS, and no POP3S
-LISTENERS=$(ss -ltnp 2>/dev/null | grep -F "pid=$(cat daemon.pid)," | awk '{print $4}' \
-            | grep -oE '[0-9]+$' | sort -un | tr '\n' ' ')
+# the listeners this daemon holds: SMTPS and IMAPS, and no POP3S. Told
+# apart by what appeared when it started, not by ss -p: a binary with file
+# capabilities (the installed cmaild) runs non-dumpable and its sockets
+# carry no process for ss
+LISTENERS=$(comm -13 <(echo "$BEFORE") <(ports_now) | tr '\n' ' ')
 check "the daemon listens on SMTPS $S and IMAPS $I only" "${LISTENERS% }" "$S $I" "[$LISTENERS]"
 check "nothing listens on the POP3S port $P" "$(ss -tln | grep -c ":$P ")" "0"
 
