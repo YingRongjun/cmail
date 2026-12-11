@@ -5,12 +5,10 @@ set -u
 umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-spam
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
-MAINPID=$(systemctl --user show cmail -p MainPID --value)
 
-for p in $(pgrep -x cmaild); do
-    [ "$p" != "$MAINPID" ] && kill "$p" 2>/dev/null
-done
-P18081=$(ss -tlnp | grep ':18081' | grep -oP 'pid=\K[0-9]+' | head -1)
+# the helper leaves the production daemon alone with every connection it is serving
+bash "$HOME/cmail/tests/kill_test_daemons.sh" > /dev/null
+P18081=$(ss -tlnp | grep ':18081' | grep -oP 'pid=\K[0-9]+' | head -1)   # a mock left behind
 [ -n "$P18081" ] && kill "$P18081"
 sleep 0.5
 rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1

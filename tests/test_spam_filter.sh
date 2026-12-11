@@ -30,7 +30,6 @@ set -u
 umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-spam
 CMAILD_BIN=${CMAILD_BIN:-$HOME/cmail/cmaild}
-MAINPID=$(systemctl --user show cmail -p MainPID --value)
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
 # resolved here: the work dir below is cd'ed into before the mock is built
 TESTS_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -42,10 +41,10 @@ check()    { if [ "$2" = "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
 check_le() { if [ "${2:-99999}" -le "$3" ]; then passed=$((passed+1)); echo "  ok    $1";
              else failed=$((failed+1)); echo "  FAIL  $1  (took ${2:-?}s, limit ${3}s)"; fi; }
 
-# 0. clean slate: no strays on the ports we need
-for p in $(pgrep -x cmaild); do
-    if [ "$p" != "$MAINPID" ]; then kill "$p" 2>/dev/null; echo "killed stray $p"; fi
-done
+# 0. clean slate: no strays on the ports we need. The helper leaves the
+# production daemon alone with every connection it is serving; sparing its
+# main pid alone, as this did, killed a session that was open right then
+bash "$TESTS_DIR/kill_test_daemons.sh" > /dev/null
 P18081=$(ss -tlnp | grep ':18081' | grep -oP 'pid=\K[0-9]+' | head -1)
 [ -n "$P18081" ] && { kill "$P18081"; sleep 0.5; }
 mock80_stop

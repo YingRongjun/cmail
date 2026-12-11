@@ -3,14 +3,8 @@
 # production instance), then runs the self-contained test_greylist.py
 # (it manages its own instance and cleanup).
 set -u
-MAINPID=$(systemctl --user show cmail -p MainPID --value)
-
-for p in $(pgrep -x cmaild); do
-    if [ "$p" != "$MAINPID" ]; then
-        kill "$p" 2>/dev/null
-        echo "killed stray $p"
-    fi
-done
+# the helper leaves the production daemon alone with every connection it is serving
+bash "$HOME/cmail/tests/kill_test_daemons.sh" > /dev/null
 sleep 1
 LEFT=$(ss -tln | grep -cE ':1465|:1995|:1993')
 echo "test ports after cleanup: $LEFT (want 0)"
