@@ -45,11 +45,16 @@
 | 协议 | 明文 | 隐式 TLS |
 |------|------|----------|
 | SMTP | 25(仅 MX 收信,机会式 STARTTLS;0=关闭即不收外域来信) | 465 (SMTPS) |
-| POP3 | **禁止** | 995 (POP3S) |
-| IMAP | **禁止** | 993 (IMAPS) |
+| POP3 | **禁止** | 995 (POP3S),0=关闭 |
+| IMAP | **禁止** | 993 (IMAPS),0=关闭 |
 
 明文端口三重防线:管理台不提供输入项、保存接口强制置 0(防篡改测试覆盖)、
 守护进程检测到非 0 直接拒绝启动。
+
+三个 TLS 端口填 0 即关闭该服务。**POP3 通常可以关掉**:它没有文件夹,进
+「垃圾邮件」文件夹的邮件对 POP3 客户端不可见,收信端只会以为没收到;收信端都能
+IMAP 时,关掉 995 更干净。确实要留 POP3 用户时,把 `spam_junk_delivery` 设为
+`inbox`(管理台“决策模型”页),让邮件连同 `X-Spam` 标记头一起留在收件箱。
 
 **特权端口**:465/995/993 非 root 绑定依赖 cmaild 二进制的文件能力
 `cap_net_bind_service=ep`,通过 `scripts/grant_bind.sh` 授予(docker 或
@@ -164,9 +169,9 @@ cd webapp && go build -o ../cmailweb . && systemctl --user restart cmail-web
     "users_file":      "./data/users.txt",
     "listen_addr":     "0.0.0.0",
     "smtp_port":       25,                       // MX 收信;0=关闭外域来信
-    "smtps_port":      465,
-    "pop3s_port":      995,
-    "imaps_port":      993,
+    "smtps_port":      465,                      // SMTP over TLS;0=关闭该服务
+    "pop3s_port":      995,                      // POP3 over TLS;POP3 没有文件夹,都用 IMAP 收信时可关掉
+    "imaps_port":      993,                      // IMAP over TLS;0=关闭该服务
     "pop3_port":       0,                        // 明文客户端端口禁止非 0
     "imap_port":       0,
     "max_mail_size":   "10M",                    // 单封邮件上限;支持 K/M/G/T 后缀,最大 1G

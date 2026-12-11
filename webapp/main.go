@@ -385,20 +385,20 @@ func validateConfig(cfg Config) []string {
 	if cfg.Verbose != 0 && cfg.Verbose != 1 {
 		probs = append(probs, "verbose 只能是 0 或 1")
 	}
-	// TLS ports are mandatory and must be distinct (plaintext is gone)
+	// TLS ports must be distinct; 0 closes the service (plaintext is gone)
 	type ptls struct {
 		name string
 		port int
 	}
 	tlsPorts := []ptls{{"smtps_port", cfg.SMTPSPort}, {"pop3s_port", cfg.POP3SPort}, {"imaps_port", cfg.IMAPSPort}}
 	for _, p := range tlsPorts {
-		if p.port < 1 || p.port > 65535 {
-			probs = append(probs, p.name+" 必须在 1-65535 之间(TLS 端口不可关闭)")
+		if p.port < 0 || p.port > 65535 {
+			probs = append(probs, p.name+" 必须在 0-65535 之间(0=关闭该服务)")
 		}
 	}
 	for i := 0; i < len(tlsPorts); i++ {
 		for j := i + 1; j < len(tlsPorts); j++ {
-			if tlsPorts[i].port == tlsPorts[j].port {
+			if tlsPorts[i].port > 0 && tlsPorts[i].port == tlsPorts[j].port {
 				probs = append(probs, tlsPorts[i].name+" 与 "+tlsPorts[j].name+" 端口冲突")
 			}
 		}

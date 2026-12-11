@@ -223,6 +223,26 @@ forged = "err=" in (loc or "") and after.get("spam_junk_delivery") == "folder"
 print("forged junk delivery refused:", "PASS" if forged else "FAIL " + repr(loc))
 assert forged, loc
 form["spam_junk_delivery"] = "folder"          # what the forged attempt above never posted
+
+# POP3 off: a TLS port may be saved as 0 ("0=关闭"), stored and shown back;
+# the live value comes back after that
+orig = int(form["pop3s_port"])
+form["pop3s_port"] = "0"
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+ok = "err=" not in (loc or "") and after.get("pop3s_port") == 0
+print("pop3s_port 0 saved:", "PASS" if ok else "FAIL " + repr(loc))
+assert ok, (loc, after.get("pop3s_port"))
+st, b, l = req("GET", "/config")
+shown = field_value("pop3s_port")
+print("and the page shows 0:", "PASS" if shown == "0" else "FAIL " + repr(shown))
+assert shown == "0"
+form["pop3s_port"] = str(orig)
+st, b, loc = req("POST", "/config/save", form)
+after = json.load(open(os.path.join(WDIR, "config.json")))
+ok = "err=" not in (loc or "") and after.get("pop3s_port") == orig
+print("and back to the live value %d:" % orig, "PASS" if ok else "FAIL " + repr(loc))
+assert ok, (loc, after.get("pop3s_port"))
 print("TAB RESTRUCTURE VERIFIED")
 PYINNER
 echo "verification complete"

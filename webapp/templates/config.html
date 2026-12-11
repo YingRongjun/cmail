@@ -70,11 +70,11 @@
       <div>
         <label>smtp_port — MX 收信端口(标准 25,服务器间投递,0=关闭)</label>
         <input type="number" name="smtp_port" value="{{.Cfg.SMTPPort}}">
-        <label>smtps_port — SMTP over TLS(标准 465)</label>
+        <label>smtps_port — SMTP over TLS(标准 465,0=关闭)</label>
         <input type="number" name="smtps_port" value="{{.Cfg.SMTPSPort}}">
-        <label>pop3s_port — POP3 over TLS(标准 995)</label>
+        <label>pop3s_port — POP3 over TLS(标准 995,0=关闭)</label>
         <input type="number" name="pop3s_port" value="{{.Cfg.POP3SPort}}">
-        <label>imaps_port — IMAP over TLS(标准 993)</label>
+        <label>imaps_port — IMAP over TLS(标准 993,0=关闭)</label>
         <input type="number" name="imaps_port" value="{{.Cfg.IMAPSPort}}">
       </div>
       <div>
@@ -85,7 +85,7 @@
         <button type="button" class="gray" id="certBtn">TLS 证书</button>
       </div>
     </div>
-    <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
+    <p class="muted">安全说明:客户端协议(POP3/IMAP)只提供 TLS 加密端口,明文端口固定为 0,守护进程拒绝非 0 配置启动。三个 TLS 端口填 0 即关闭该服务:POP3 没有文件夹,进「垃圾邮件」文件夹的邮件对 POP3 客户端不可见,收信端都用 IMAP 时 995 可以关掉。smtp_port=25 是唯一例外——互联网上其他邮件服务器经 MX 投递只走 25 端口(明文 + 机会式 STARTTLS),关闭它(设 0)即完全不接收外部来信。生成自签名证书:<code>scripts/gen_cert.sh certs &lt;主机名&gt;</code></p>
     <button type="submit">保存端口与 TLS</button>
   </form>
 
