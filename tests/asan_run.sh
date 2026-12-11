@@ -7,6 +7,7 @@
 # Production keeps serving on 465/995/993 - the scratch daemon uses
 # 1465/1995/1993 with a private data dir.
 set -u
+umask 077                  # the instance's config is a copy of the live one
 SRC=$HOME/cmail
 T=/tmp/cmail-asan-t
 PORTS="127.0.0.1 1465 1995 1993"

@@ -2,6 +2,7 @@
 # one-shot verification: tab restructure + config round-trip through the
 # web UI (login → GET /config → merged save → config.json assertions)
 set -u
+umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-web
 MAINPID=$(systemctl --user show cmail -p MainPID --value)
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"

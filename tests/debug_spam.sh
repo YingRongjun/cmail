@@ -2,6 +2,7 @@
 # combined debug: greylist (450→250 promotion) then spam filter (Junk folder)
 # keeps the instance alive afterwards for inspection
 set -u
+umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-spam
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
 MAINPID=$(systemctl --user show cmail -p MainPID --value)

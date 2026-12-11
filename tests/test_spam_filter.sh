@@ -27,6 +27,7 @@
 # scratch build with the fix reverted (char hdr[600]; range check removed):
 # every other case passes, case I fails.
 set -u
+umask 077                  # the instance's config is a copy of the live one
 W=/tmp/cmail-spam
 CMAILD_BIN=${CMAILD_BIN:-$HOME/cmail/cmaild}
 MAINPID=$(systemctl --user show cmail -p MainPID --value)

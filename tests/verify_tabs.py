@@ -35,6 +35,7 @@ def check(name, cond, detail=""):
         failed += 1
 
 # ---------------------------------------------------------------- setup
+os.umask(0o077)            # the instance's config is a copy of the live one
 subprocess.run(["pkill", "-f", "cmailweb -root " + W], capture_output=True)
 time.sleep(0.5)
 subprocess.run(["rm", "-rf", W], check=False)

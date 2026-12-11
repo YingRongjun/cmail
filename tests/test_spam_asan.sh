@@ -24,6 +24,7 @@
 # Self-contained: builds its own ASan scratch copy of the sources on
 # 1465/1995; the mock API runs on 127.0.0.1:80 via docker (spam_mock80.sh).
 set -u
+umask 077                  # the instance's config is a copy of the live one
 export PATH="$HOME/toolchain/go1.22.5/bin:$PATH"
 home=$(cd ~ && pwd)
 CMAIL="$home/cmail"
