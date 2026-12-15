@@ -141,8 +141,6 @@
         <input type="hidden" name="spam_filter" id="spamFilterVal" value="{{.Cfg.SpamFilter}}">
         <label>spam_api_timeout — 垃圾分类 API 超时(秒,超时即投收件箱)</label>
         <input type="number" name="spam_api_timeout" value="{{.Cfg.SpamApiTimeout}}">
-      </div>
-      <div>
         <label>spam_api_protocol — 分类 API 协议</label>
         <select name="spam_api_protocol" id="spamApiProtocol">
           <option value="openai" {{if ne .Cfg.SpamApiProtocol "jev"}}selected{{end}}>OpenAI 兼容(/v1/chat/completions)</option>
@@ -165,6 +163,8 @@
           <option value="folder" {{if ne .Cfg.SpamJunkDelivery "inbox"}}selected{{end}}>垃圾邮件文件夹(默认):POP3 客户端看不到它</option>
           <option value="inbox" {{if eq .Cfg.SpamJunkDelivery "inbox"}}selected{{end}}>收件箱:只加 X-Spam 标记头(用 POP3 收信的选它)</option>
         </select>
+      </div>
+      <div>
         <p class="muted">⚠️ 两种协议选其一,其余设置共用。<br>
         <b>OpenAI 兼容</b>:/v1/chat/completions 风格(POST JSON,
         响应需携带决策 JSON
