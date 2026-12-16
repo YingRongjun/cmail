@@ -1,9 +1,17 @@
 # cmail - mail server (SMTP/POP3/IMAP) in plain C
 CC      ?= gcc
 # N-1 hardening: stack canaries + fortify (snprintf/memcpy bounds checking)
-CFLAGS  ?= -O2 -Wall -Wextra -Wshadow -std=c99 \
+# Size flags (2026-12 review): -Os instead of -O2, per-function/-data
+# sections with --gc-sections to drop unused code, and -s to strip the
+# symbol table. Together with the dynamic OpenSSL link (note below) this
+# takes both binaries from ~6 MB to well under 200 KB; the daemon is
+# I/O-bound, so -O2 vs -Os does not show up in the test suites.
+# `make CFLAGS="-O2 -g ..."` restores a debuggable/perf build; the asan
+# target overrides CFLAGS entirely and keeps -g.
+CFLAGS  ?= -Os -Wall -Wextra -Wshadow -std=c99 \
            -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE \
-           -fstack-protector-strong -D_FORTIFY_SOURCE=2
+           -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+           -ffunction-sections -fdata-sections -Wl,--gc-sections -s
 
 # OpenSSL headers/libs: system libssl-dev when present, else the
 # no-root vendored copy extracted from the libssl-dev .deb at
@@ -13,6 +21,20 @@ SSL_DEV ?= $(HOME)/toolchain/ssl-dev
 SSL_INC := $(if $(wildcard /usr/include/openssl/ssl.h),,-I$(SSL_DEV)/usr/include -I$(SSL_DEV)/usr/include/x86_64-linux-gnu)
 SSL_LDFLAGS := $(if $(wildcard /usr/include/openssl/ssl.h),,-L$(SSL_DEV)/usr/lib/x86_64-linux-gnu)
 SSL_LIBS := -lssl -lcrypto
+# The .deb copy in SSL_DEV ships broken libssl.so symlinks — the versioned
+# libs were never extracted — so -lssl silently falls back to libssl.a and
+# bakes all of OpenSSL (aes-gcm-avx512, nistz256, …) into both binaries:
+# ~6 MB each instead of ~200 KB. Fix once on the machine:
+#   cp /usr/lib/x86_64-linux-gnu/libssl.so.3 \
+#      /usr/lib/x86_64-linux-gnu/libcrypto.so.3 \
+#      ~/toolchain/ssl-dev/usr/lib/x86_64-linux-gnu/
+# After that -lssl resolves to the shared object, and the SONAME
+# (libssl.so.3) resolves from the system library dir at runtime.
+ifeq ($(wildcard /usr/include/openssl/ssl.h),)
+ifeq ($(wildcard $(SSL_DEV)/usr/lib/x86_64-linux-gnu/libssl.so.3),)
+$(warning libssl.so.3 missing from the vendored ssl-dev lib dir: OpenSSL will link statically and the binaries stay large (see the Makefile note))
+endif
+endif
 
 # include paths live in CPPFLAGS, not CFLAGS: `make CFLAGS=...` (sanitizer
 # builds) must not silently drop them
