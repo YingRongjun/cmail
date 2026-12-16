@@ -715,7 +715,7 @@ static void bs_node(const char *base, MimeNode *n, int ext, Buf *out)
         if (n->nchildren == 0) {
             /* degenerate multipart without parseable parts */
             buf_append(out, "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"us-ascii\") "
-                            "NIL NIL \"7BIT\" 0 0)", 55);
+                            "NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL)", 71);
         }
         buf_appendf(out, " \"%s\"", subup[0] ? subup : "MIXED");
         if (n->boundary[0]) {
@@ -726,7 +726,10 @@ static void bs_node(const char *base, MimeNode *n, int ext, Buf *out)
             buf_append(out, " NIL", 4);
         }
         if (ext)
-            buf_append(out, " NIL NIL NIL NIL NIL", 20);
+            /* body-fld-id desc enc md5 dsp lang loc — all seven (2026-12
+             * review: lang/loc were missing, Outlook mobile rejects the
+             * truncated multipart BODYSTRUCTURE and never downloads) */
+            buf_append(out, " NIL NIL NIL NIL NIL NIL NIL", 28);
         return;
     }
     if (strcasecmp(n->type, "message") == 0 &&
