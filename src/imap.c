@@ -715,7 +715,7 @@ static void bs_node(const char *base, MimeNode *n, int ext, Buf *out)
         if (n->nchildren == 0) {
             /* degenerate multipart without parseable parts */
             buf_append(out, "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"us-ascii\") "
-                            "NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL)", 71);
+                            "NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL)", 74);
         }
         buf_appendf(out, " \"%s\"", subup[0] ? subup : "MIXED");
         if (n->boundary[0]) {
