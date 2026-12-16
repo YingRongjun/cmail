@@ -1842,8 +1842,34 @@ static void cmd_search(Sess *s, PC *pc, const char *tag, int byuid)
             *pc = tmp;
         }
     }
-    SearchKey *k = search_parse(s, pc, 0);
-    if (!k || !pc_end(pc)) {
+    /* RFC 3501 6.4.4: multiple search keys are implicitly ANDed —
+     * e.g. Outlook's `UID SEARCH 1:* SINCE <date>` sends a seq-set and
+     * a date criterion in one key list. Parse all of them and wrap in
+     * an AND node, or such clients never discover new mail. */
+    SearchKey *k = calloc(1, sizeof(SearchKey));
+    if (!k) {
+        write_fmt(s->fd, "%s NO Search failed\r\n", tag);
+        return;
+    }
+    k->op = K_LIST;
+    int cap = 0;
+    while (pc->pos < pc->len) {
+        if (k->nlist == cap) {
+            cap = cap ? cap * 2 : 8;
+            SearchKey **nl = realloc(k->list, (size_t)cap * sizeof(SearchKey *));
+            if (!nl) {
+                search_free(k);
+                write_fmt(s->fd, "%s NO Search failed\r\n", tag);
+                return;
+            }
+            k->list = nl;
+        }
+        SearchKey *sub = search_parse(s, pc, 0);
+        if (!sub)
+            break; /* no more parseable keys — pc_end validates the tail */
+        k->list[k->nlist++] = sub;
+    }
+    if (k->nlist == 0 || !pc_end(pc)) {
         search_free(k);
         write_fmt(s->fd, "%s BAD Bad search key\r\n", tag);
         return;
