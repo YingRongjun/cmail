@@ -1638,7 +1638,10 @@ static SearchKey *search_parse(Sess *s, PC *pc, int depth)
                !strcmp(word, "SINCE") || !strcmp(word, "SENTBEFORE") ||
                !strcmp(word, "SENTON") || !strcmp(word, "SENTSINCE")) {
         k->op = K_DATE;
-        k->a2[0] = (word[0] == 'S') ? 'S' : 'I';   /* sent vs internal date */
+        /* SENT* keys compare the Date: header; BEFORE/ON/SINCE compare
+         * INTERNALDATE — SINCE also starts with 'S', so match on the
+         * full prefix instead of word[0] */
+        k->a2[0] = (strncmp(word, "SENT", 4) == 0) ? 'S' : 'I';
         if (!strcmp(word, "BEFORE"))     k->a2[1] = '<';
         if (!strcmp(word, "ON"))         k->a2[1] = '=';
         if (!strcmp(word, "SINCE"))      k->a2[1] = '>';
