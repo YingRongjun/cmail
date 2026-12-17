@@ -733,6 +733,13 @@ def test_imap(body_token):
     check("multipart BODYSTRUCTURE parens balanced",
           bs.count("(") == bs.count(")"),
           bs[-200:])
+    r = c.cmd("FETCH %s (ENVELOPE)" % mseq)
+    env = "\n".join(r[:-1])
+    check("ENVELOPE carries subject",
+          '"multipart-probe"' in env, env[:220])
+    check("ENVELOPE fields SP-separated (no adjacent quoted/NIL tokens)",
+          re.search(r'"(?=")', env) is None and "NILNIL" not in env,
+          env[:220])
     r = c.cmd("FETCH %s BODY.PEEK[1]" % mseq)
     body1 = "\n".join(r[:-1])
     check("multipart BODY[1] exact content", "plain part content" in body1, body1[:200])

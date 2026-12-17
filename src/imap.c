@@ -628,25 +628,38 @@ static void build_envelope(const char *base, MimeNode *root, Buf *out)
     buf_append(out, "(", 1);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Date", v, sizeof v);
     buf_qstr(out, v);
+    /* RFC 3501: envelope = "(" env-date SP env-subject SP ... ")" — every
+     * field after the first needs a leading SP. Adjacent quoted strings or
+     * NILs ("" "x" → """x", NIL NIL → NILNIL) made strict parsers such as
+     * Outlook-Android discard the whole envelope, leaving subjects blank */
     mime_header_get(base, root->hdr_off, root->hdr_len, "Subject", v, sizeof v);
+    buf_append(out, " ", 1);
     buf_qstr(out, v);
 
     char from[2048];
     mime_header_get(base, root->hdr_off, root->hdr_len, "From", from, sizeof from);
+    buf_append(out, " ", 1);
     env_addrlist(out, from);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Sender", v, sizeof v);
+    buf_append(out, " ", 1);
     env_addrlist(out, *v ? v : from);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Reply-To", v, sizeof v);
+    buf_append(out, " ", 1);
     env_addrlist(out, *v ? v : from);
     mime_header_get(base, root->hdr_off, root->hdr_len, "To", v, sizeof v);
+    buf_append(out, " ", 1);
     env_addrlist(out, v);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Cc", v, sizeof v);
+    buf_append(out, " ", 1);
     env_addrlist(out, v);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Bcc", v, sizeof v);
+    buf_append(out, " ", 1);
     env_addrlist(out, v);
     mime_header_get(base, root->hdr_off, root->hdr_len, "In-Reply-To", v, sizeof v);
+    buf_append(out, " ", 1);
     buf_qstr(out, v);
     mime_header_get(base, root->hdr_off, root->hdr_len, "Message-ID", v, sizeof v);
+    buf_append(out, " ", 1);
     buf_qstr(out, v);
     buf_append(out, ")", 1);
 }
