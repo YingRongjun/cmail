@@ -733,6 +733,12 @@ def test_imap(body_token):
     check("multipart BODYSTRUCTURE parens balanced",
           bs.count("(") == bs.count(")"),
           bs[-200:])
+    # 2026-12-17 review (rustmail T-1): an omitted return in bs_node's
+    # multipart branch appended a spurious leaf structure that counting
+    # assertions missed — pin top-level uniqueness here too
+    check("multipart BODYSTRUCTURE has one top-level structure",
+          '"MULTIPART" "MIXED"' not in bs,
+          bs[-200:])
     r = c.cmd("FETCH %s (ENVELOPE)" % mseq)
     env = "\n".join(r[:-1])
     check("ENVELOPE carries subject",
@@ -778,6 +784,9 @@ def test_imap(body_token):
           dbs[-200:])
     check("degenerate multipart FETCH parens balanced",
           dbs.count("(") == dbs.count(")"),
+          dbs[-200:])
+    check("degenerate multipart has one top-level structure",
+          '"MULTIPART" "MIXED"' not in dbs and dbs.count(")(") == 0,
           dbs[-200:])
     # Outlook-iOS syncs INBOX via a multi-key search: seq-set AND date
     # criterion must combine (this used to return BAD and the client
